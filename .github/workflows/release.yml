@@ -1,0 +1,99 @@
+name: release
+
+# Build the desktop app for Linux, Windows and macOS and attach the binaries to
+# a GitHub Release. Runs when a vX.Y.Z tag is pushed; can also be dispatched by
+# hand against an existing tag. Each runner builds natively for its own host, so
+# no cross-compilation is involved.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and release (e.g. v0.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      # eframe/glow needs OpenGL + X11/Wayland dev headers; the ALSA backend
+      # needs libasound. macOS (CoreAudio) and Windows (waveOut) need nothing extra.
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgl1-mesa-dev libx11-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libasound2-dev
+
+      # rust-toolchain.toml pins the channel, so `rustup show` installs exactly it.
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+
+      - name: Build the desktop app
+        working-directory: desktop
+        run: cargo build --release --locked -p icom-hv-desktop
+
+      - name: Package
+        shell: bash
+        run: |
+          set -eu
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          name="OpenHamShack-hypervisor-${tag}-${{ matrix.target }}"
+          mkdir -p dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp desktop/target/release/icom-hv-desktop.exe icom-hv-desktop.exe
+            7z a "dist/${name}.zip" icom-hv-desktop.exe README.md LICENSE ATTRIBUTION.md DISCLAIMER.md
+          else
+            cp desktop/target/release/icom-hv-desktop icom-hv-desktop
+            chmod +x icom-hv-desktop
+            tar czf "dist/${name}.tar.gz" icom-hv-desktop README.md LICENSE ATTRIBUTION.md DISCLAIMER.md
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          gh release create "$tag" \
+            --repo "${{ github.repository }}" \
+            --title "OpenHamShack hypervisor $tag" \
+            --generate-notes \
+            dist/* \
+          || gh release upload "$tag" dist/* --repo "${{ github.repository }}" --clobber
