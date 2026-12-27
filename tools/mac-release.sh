@@ -37,7 +37,21 @@ echo ">> cloning $REPO @ $TAG"
 git clone --quiet --depth 1 --branch "$TAG" "https://github.com/${REPO}" "$WORK/src"
 
 echo ">> building (rust-toolchain.toml pins the compiler)"
+# Keep the operator's home path out of the binary. Two sources bake it in:
+#  - rustc stamps registry crate paths (~/.cargo/registry/...) into panic
+#    strings; --remap-path-prefix rewrites those.
+#  - the app bakes CARGO_MANIFEST_DIR (an env! expansion remap does NOT touch)
+#    as its default tools root; building under $WORK (a mktemp dir, no username)
+#    keeps that clean on its own.
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build ${RUSTFLAGS:-}"
 ( cd "$WORK/src/desktop" && rustup show && cargo build --release --locked -p icom-hv-desktop )
+
+# Guard: refuse to ship a binary that still carries a home path.
+if strings -a "$WORK/src/desktop/target/release/icom-hv-desktop" | grep -aqE "/Users/|/home/[a-z]"; then
+  echo "ERROR: build-host path leaked into the binary; not packaging." >&2
+  strings -a "$WORK/src/desktop/target/release/icom-hv-desktop" | grep -aE "/Users/|/home/[a-z]" | sort -u >&2
+  exit 1
+fi
 
 echo ">> packaging $ASSET"
 cd "$WORK/src"
