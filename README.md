@@ -48,6 +48,23 @@ cargo test
 A `Containerfile` is provided for a reproducible build image, and `qemu/setup.sh`
 helps stand up a QEMU that can host a guest.
 
+## Prebuilt binaries
+
+The desktop front-end is published for Linux, Windows and macOS on the
+[Releases](https://github.com/OpenHamShack/hypervisor/releases) page. The macOS
+build is Apple Silicon (arm64).
+
+The binaries are **unsigned**, so each platform warns on first launch. This is
+expected; the step to run them anyway:
+
+- **Windows** — SmartScreen may block it: choose **More info → Run anyway**.
+- **macOS** — Gatekeeper blocks unsigned binaries. After extracting, clear the
+  quarantine flag and run it from Terminal:
+  ```
+  xattr -dr com.apple.quarantine icom-hv-desktop && ./icom-hv-desktop
+  ```
+- **Linux** — mark it executable: `chmod +x icom-hv-desktop`.
+
 ## Running a radio
 
 You provide the firmware. Point the emulator at an update file you are entitled to
