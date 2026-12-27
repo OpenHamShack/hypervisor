@@ -1,9 +1,12 @@
 name: release
 
-# Build the desktop app for Linux, Windows and macOS and attach the binaries to
-# a GitHub Release. Runs when a vX.Y.Z tag is pushed; can also be dispatched by
-# hand against an existing tag. Each runner builds natively for its own host, so
-# no cross-compilation is involved.
+# Build the desktop app for Linux and Windows and attach the binaries to a
+# GitHub Release. Runs when a vX.Y.Z tag is pushed; can also be dispatched by
+# hand against an existing tag. Each runner builds natively for its own host.
+#
+# macOS (Apple Silicon) is built separately on a Mac and uploaded to the same
+# release with tools/mac-release.sh, because GitHub-hosted macOS runners are not
+# available to this organization.
 
 on:
   push:
@@ -14,8 +17,12 @@ on:
         description: 'Existing tag to build and release (e.g. v0.1.0)'
         required: true
 
+# The organization restricts the built-in GITHUB_TOKEN to read-only, so the
+# release is published with a separate fine-grained PAT (repository secret
+# RELEASE_TOKEN, contents:write on this repo). The built-in token is only used
+# to download build artifacts, which needs read.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -29,8 +36,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v4
 
@@ -87,7 +92,7 @@ jobs:
 
       - name: Create or update the GitHub Release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           set -eu
           tag="${{ github.event.inputs.tag || github.ref_name }}"
