@@ -520,8 +520,13 @@ impl CdcHost {
 // Keep the additions above on their existing lines: panic source locations
 // are part of the 7300/9700 images. With this feature off their host's
 // layout, code and source locations stay as before (standalone_hashes.sh).
+// `aux` is a reserved device name on Windows (git cannot even check out a file
+// called aux.rs), so the source file is auxiliary.rs; the module is still reached
+// as `aux` through the alias below, so every call site stays unchanged.
 #[cfg(feature = "usb-cdc-aux")]
-mod aux;
+mod auxiliary;
+#[cfg(feature = "usb-cdc-aux")]
+use auxiliary as aux;
 #[cfg(feature = "usb-cdc-aux")]
 pub use aux::CdcPort;
 
