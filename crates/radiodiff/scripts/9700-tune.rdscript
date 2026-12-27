@@ -1,0 +1,8 @@
+# IC-9700 tune on 2 m, then confirm by reading the frequency back over CI-V.
+# The tune moves the register channel (the published receive LO), which the
+# model backend reflects; the CI-V read-back is answered by firmware/real.
+shot pre-tune
+rx-frequency 145000000
+sleep 1
+shot post-tune
+civ fefea2e003fd

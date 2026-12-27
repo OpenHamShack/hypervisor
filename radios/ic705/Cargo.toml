@@ -1,0 +1,42 @@
+[package]
+name = "ic705"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# Embed the 3D radio-model asset (radios/ic705/asset/). OFF by default so a
+# public build compiles without the asset directory, which is excluded from
+# the release tarball. When off, model::ASSET is an empty slice.
+model3d = []
+# QEMU deadline audit probes; never needed by normal images.
+subcpu-stress = []
+
+snapshot = ["hv-core/snapshot", "rza1/snapshot", "parts/snapshot"]
+usb-gps = ["dep:gps"]
+wifi-radio = ["hv-core/wifi-radio"]
+
+[dependencies]
+tx-guard = { path = "../../crates/tx-guard" }
+gps = { path = "../../crates/gps", optional = true }
+hv-core = { path = "../../crates/hv-core", features = ["guest-net"] }
+parts = { path = "../../crates/parts" }
+rza1 = { path = "../../crates/rza1", features = ["usb-cdc-aux", "usb-hotplug"] }
+# The control table's types (src/model.rs).
+radio3d = { path = "../../crates/radio3d" }
+# The demo pointer script's steps (src/demo.rs).
+input = { path = "../../crates/input" }
+rsba1 = { path = "../../crates/rsba1" }
+
+[dev-dependencies]
+hv-core = { path = "../../crates/hv-core", features = ["testkit"] }
+
+# Host-only instruction runner; never linked into an image.
+[[example]]
+name = "firmware_host"
+crate-type = ["cdylib"]
+
+# Host-only private Bluetooth driver conformance; never linked into an image.
+[[example]]
+name = "bluetooth_host"
+crate-type = ["cdylib"]

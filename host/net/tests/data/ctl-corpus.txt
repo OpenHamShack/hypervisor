@@ -1,0 +1,159 @@
+# Synthetic command grammar seeds; no firmware or captured traffic.
+base|info
+base|auth invented-42
+base|boot 12 deadbeef fuzz
+base|install 12 deadbeef fuzz
+base|put radios/ic705.img 12 deadbeef fuzz
+base|put radios/ic7610.img 0 0 fuzz
+base|pick picker
+base|pick ic7300
+base|pick ic9700
+base|pick ic705
+base|pick ic7610
+base|read flash 0 16
+base|read eeprom 1 16
+base|read sd 512 512
+base|read lcd 0 16
+base|read log 0 16
+base|read ram 0 16
+base|write sd 0 4 1234
+base|sd insert 128
+base|sd eject
+base|rsba1 user invented 4
+base|card status
+base|card ls
+base|card ls radios
+base|card get config.txt
+base|card rm radios/ic705.img
+base|card rm radios/ic705.eep
+base|card rm radios
+base|deck
+base|deck turn 0
+base|deck turn 90
+base|deck turn 180
+base|deck turn 270
+base|deck light 0
+base|deck light 100
+base|wifi status
+base|wifi priority 1 0
+base|wifi list
+base|wifi scan
+base|wifi scan results
+base|wifi add 12
+base|wifi ap-key 8
+base|wifi forget invented SSID
+base|wifi forget hex:616263
+base|iq ls
+base|iq status
+base|iq stop
+base|iq play recordings/invented IQ.wav
+base|settings
+base|settings get
+base|diagnostics
+base|net ip builtin dhcp
+base|net ip wifi 10.44.0.2/24 10.44.0.1 0.0.0.0
+base|net ip usb 10.44.0.2/255.255.255.0 10.44.0.1 0.0.0.0
+base|net hostname fuzz-pi
+base|audio status
+base|audio volume 0
+base|audio volume 100
+base|audio out hdmi on
+base|audio out usb off
+base|audio out network on
+base|display status
+base|display brightness 50
+base|display sleep 86400
+base|display deck-light 60
+base|display deck-turn 270
+base|access status
+base|access open
+base|access pin invented PIN 42
+base|access hosts 10.44.0.2 10.44.0.3
+base|startup status
+base|startup picker
+base|startup last
+base|startup ic7610
+base|clock status
+base|clock ntp default
+base|clock ntp 10.44.0.1
+base|clock offset -720 UTC-12
+base|clock offset 840 UTC+14
+base|rf status
+base|rf ic7300 off
+base|rf ic9700 kiwi example.invalid:8073
+base|rf ic705 iq recordings/invented IQ.wav
+base|rf ic7610 off
+base|rf ic7610 calibration -300
+base|system restart
+base|system status
+base|system log
+base|system reset
+base|system reset confirm
+usb-eth|net roles
+usb-eth|net layout single
+usb-eth|net layout split
+usb-eth|net radio link up
+usb-eth|net radio link down
+usb-eth|net radio speed auto
+usb-eth|net radio speed 10
+usb-eth|net radio speed 100
+usb-eth|genet status
+usb-eth|genet delay mac-id
+usb-eth|genet delay no-id
+usb-eth|genet speed auto
+usb-eth|genet speed 1000
+usb-eth|genet speed 100
+usb-eth|genet test 4096
+usb-eth|genet ping 64
+usb-audio|usbaudio
+usb-audio|usbaudio status
+usb-audio|usbaudio restart
+usb-audio|usbaudio mode frame
+usb-audio|usbaudio mode asap
+usb-audio|usbaudio linkprewrite on
+usb-audio|usbaudio linkprewrite off
+usb-audio|usbaudio depth 24
+usb-audio|usbaudio cfgorder before
+usb-audio|usbaudio cfgorder after
+usb-audio|usbaudio recover on
+usb-audio|usbaudio recover off
+usb-audio|usbaudio ttguard on
+usb-audio|usbaudio ttguard off
+usb-audio|usbaudio cacheguard on
+usb-audio|usbaudio cacheguard off
+pidebug|guests
+pidebug|regs
+pidebug|regs 1
+pidebug|read ram@0 0 16
+pidebug|read phys 0x20000000 16
+pidebug|read pcs
+pidebug|read pcs 1
+pidebug|read pcs 1 5
+pidebug|read pcs 1 5 12
+pidebug|read trace
+pidebug|read trace 1
+pidebug|trace mmio 0x20000000 256
+pidebug|trace mmio 0x20000000 256 5
+pidebug|trace events 5
+pidebug|trace start 5
+pidebug|trace arm 5
+pidebug|trace stop
+pidebug|watch write 0x20000000 4 dump
+pidebug|watch read 0x20000000 4 start 1
+pidebug|watch access 0x20000000 4 stop
+pidebug|watch clear 1
+pidebug|debug hang 0 5 256
+pidebug|debug range 0 0x20000000 256
+pidebug|debug sample 0 on
+pidebug|debug sample 1 off
+pidebug|trigger pc 0 0x20000000 dump
+pidebug|trigger mmio 1 0x20000000 4 start
+pidebug|capture 1
+pidebug|config add debug sample 0 on
+pidebug|config clear
+pidebug|config show
+pidebug|dumps
+fwtrace|trace start
+fwtrace|trace stop
+fwtrace|trace mark invented checkpoint
+fwtrace|trace dump

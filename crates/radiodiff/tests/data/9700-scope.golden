@@ -1,0 +1,9 @@
+# radiodiff golden v1 | crates/radiodiff/scripts/9700-scope.rdscript
+STEP
+STEP
+STEP
+REG|scope-70cm|0|0|720:19ed92c0,724:0|0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+NA|display||no framebuffer without firmware + VDC5 rendering
+NA|audio||no audio without the firmware-driven receive chain
+NA|iq||no LAN I/Q without the ethernet firmware path
+NA|lan||no LAN frames without the ethernet firmware path

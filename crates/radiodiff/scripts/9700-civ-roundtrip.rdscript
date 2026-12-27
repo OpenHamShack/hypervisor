@@ -1,0 +1,8 @@
+# IC-9700 CI-V read round-trips (controller 0xE0 -> radio 0xA2). Read-only:
+# operating frequency (03), operating mode (04), transceiver id (19 00).
+# The model backend declines CI-V (no codec); the firmware backend and the
+# real radio answer, and the replies are diffed byte-exact.
+civ fefea2e003fd
+civ fefea2e004fd
+civ fefea2e01900fd
+shot after-civ

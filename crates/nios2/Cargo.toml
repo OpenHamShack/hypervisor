@@ -1,0 +1,12 @@
+[package]
+name = "nios2"
+edition.workspace = true
+version.workspace = true
+license = "MIT"
+description = "Original no_std Nios II classic interpreter with a fallible bus"
+
+[features]
+snapshot = ["dep:hv-core", "hv-core/snapshot"]
+
+[dependencies]
+hv-core = { path = "../hv-core", optional = true }

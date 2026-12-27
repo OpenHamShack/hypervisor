@@ -1,0 +1,9 @@
+[package]
+name = "usbgadget"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+tx-guard = { path = "../../crates/tx-guard" }
+hv-core = { path = "../../crates/hv-core" }

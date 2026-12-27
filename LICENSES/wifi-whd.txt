@@ -1,0 +1,19 @@
+The Rust Wi-Fi driver in drivers/cyw43/src is newly written for this project. Its SDIO
+backplane register values, SDPCM/BCDC layouts and firmware command sequences
+were informed by Infineon's Apache-2.0 Wi-Fi Host Driver (WHD). No Linux
+brcmfmac, Circle, or other GPL driver was read or used.
+
+Reference files (accessed 2026-11-05):
+https://github.com/Infineon/wifi-host-driver/blob/master/WHD/COMPONENT_WIFI6/src/bus_protocols/whd_bus_sdio_protocol.c
+https://github.com/Infineon/wifi-host-driver/blob/master/WHD/COMPONENT_WIFI6/src/whd_chip.c
+https://github.com/Infineon/wifi-host-driver/blob/master/WHD/COMPONENT_WIFI6/src/whd_chip_constants.c
+https://raw.githubusercontent.com/Infineon/wifi-host-driver/master/WHD/COMPONENT_WIFI6/src/include/whd_sdpcm.h
+
+WHD notice retained for these derived interface definitions:
+(c) 2026, Infineon Technologies AG, or an affiliate of Infineon Technologies AG.
+SPDX-License-Identifier: Apache-2.0
+Licensed under the Apache License, Version 2.0; see Apache-2.0.txt alongside.
+Changes: reimplemented in no_std Rust, using a synchronous polling transport,
+bounded queues, checked parsers, dynamic core discovery, and host model.
+No WHD source file is compiled or distributed here. Firmware/NVRAM/CLM are
+separate vendor data loaded from the card, never included in this repository.

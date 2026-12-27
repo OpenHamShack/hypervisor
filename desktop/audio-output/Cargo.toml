@@ -1,0 +1,11 @@
+[package]
+name = "speaker-output"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Small receive-only Rust PCM output for icom-hv (ALSA, waveOut and CoreAudio)"
+
+# CoreAudio only: Linux retains the existing runtime ALSA backend and macOS
+# never resolves an ALSA build dependency.
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = { version = "=0.15.3", default-features = false }

@@ -1,0 +1,19 @@
+[package]
+name = "cardstore"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# What icom-hv keeps on board 1's SD card, and how it gets there and back:
+# the picker in a zboot system slot, the radios' images and their saved
+# EEPROMs beside it, zboot's boot-state record, and the network-boot
+# mailbox that starts a radio. Sector I/O comes in through a trait, so all
+# of it is tested on the build host against a card held in memory; the
+# board's driver (bcm2710::sdhost) is the only thing that differs.
+[features]
+snapshot = ["hv-core/snapshot"]
+# Synthetic v2 images for loader behaviour tests; contains no firmware.
+testkit = []
+
+[dependencies]
+hv-core = { path = "../hv-core" }

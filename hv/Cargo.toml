@@ -1,0 +1,432 @@
+[package]
+name = "hv"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The radio is chosen at build time; exactly one of these features.
+[features]
+# Standalone stock TX experiment: QEMU console only, no physical I/O profiles.
+tx-trace = ["ic9700-modechange-trace", "ic9700/tx-trace"]
+tx-path = ["ic9700", "ic9700/tx-path"]
+# Receive-only UART harness for stock IC-9700 firmware under Pi QEMU.
+ic9700-sat-test = ["ic9700", "qemu", "stolen-time", "ic9700/civ-paced"]
+ic9700-graphics-test = ["ic9700-sat-test"]
+# Clocked receive-only PCM fixtures for stock DX_FMT/RTTY LCD acceptance.
+ic9700-dxfmt-test = ["ic9700-sat-test"]
+# Loopback test runner carries native LAN datagrams over the QEMU UART.
+# Low-priority stock PHY/IP tasks must receive CPU time under TCG. Exclude
+# EL2 emulation from the radio clock, as the DD reset-to-wire profile does.
+ic9700-lan-test = ["ic9700-sat-test", "qemu-clock", "ic9700/ethernet"]
+ic9700-stockdiff = ["subcpu-trace", "ic9700/fpga-trace"]
+ic9700-thermal-test = ["ic9700-sat-test", "ic9700/thermal-test"]
+ic9700-txprotect-test = ["ic9700-thermal-test", "ic9700-modechange-trace", "ic9700/txprotect-test"]
+ic9700-txfixtures = ["ic9700-thermal-test", "ic9700/txfixtures"]
+ic9700-fpga-trace = ["ic9700-sat-test", "ic9700/fpga-trace"]
+ic9700-i2c-trace = ["ic9700-sat-test", "rza1/riic-trace", "ic9700/i2c-trace"]
+# Native picked-image diagnostics; deliberately does not enable qemu.
+ic9700-regrank = ["ic9700", "pi400", "net", "ic9700/fpga-trace", "ic9700/detector-latch", "bcm2710-net/ic9700-regrank"]
+# Removable guest card image on the Pi 4 boot FAT (IC-705 / IC-7610).
+sd-image = ["net", "pi400", "bcm2710-net/sd-image"]
+
+# Dedicated snapshot card partition; selected radio, software GIC.
+snapshot = ["hv-core/snapshot", "ic7300?/snapshot", "ic705?/snapshot", "ic9700?/snapshot", "ic7610?/snapshot", "cardstore/snapshot"]
+snapshot-test = ["snapshot", "qemu"]
+pidebug = ["pi400", "gdb", "hv-core/pidebug", "bcm2710-net/pidebug"]
+itrace = ["pidebug", "soft-vgic", "bcm2710-net/itrace"]
+default = ["ic7300", "bcm2710"]
+ic7300 = ["dep:ic7300", "stolen-time", "bcm2710-net?/serial7300"]
+# The IC-705 brings the guest's own UDP sockets to the network core
+# (bcm2710-net guest_udp.rs) when there is one: its WLAN module carries the
+# firmware's RS-BA1 server. The other radios' network core is unchanged.
+# EL2 display/housekeeping work must not spend the SUB driver's 200 us
+# handshake budget: on the radio those engines run beside the main CPU.
+ic705 = ["dep:ic705", "bcm2710-net?/guest-udp", "stolen-time"]
+# Reproducible, bounded SUB CPU latency injection and a boot verdict.
+ic705-subcpu-stress = ["ic705", "qemu", "ic705/subcpu-stress"]
+# Cold/POWER restart acceptance with a dedicated snapshot test card.
+ic705-subboot-test = ["ic705-subcpu-stress", "qemu-civ", "snapshot-test", "soft-vgic"]
+ic9700 = ["dep:ic9700", "bcm2710-net?/serial9700", "hv-core/stage2-ram-pages"]
+# Experimental control backend; notes/ic9700-dv-backend.md records gaps.
+dsp-c5517 = ["ic9700", "ic9700/dsp-c5517"]
+ic9700-flash-bpnv = ["ic9700", "ic9700/flash-bpnv"]
+# TEST ONLY: ic9700/scope-testsig's synthetic scope carrier/noise/tones,
+# for a capture that needs waterfall content with no RF plugged in.
+scope-testsig = ["ic9700", "ic9700/scope-testsig"]
+fpga-real = ["ic9700", "ic9700/fpga-real"]
+frontcpu-real = ["ic9700", "ic9700/frontcpu-real"]
+subcpu-real = ["ic9700", "ic9700/subcpu-real"]
+# QEMU-only harness for a returning RAM patch's entry (hv/src/observer_hv.rs):
+# park the guest at a main-thread instruction, write RAM, call an entry from
+# a stand-in loader, compare the context, resume exactly. Test images only.
+observer-hv = ["ic9700-sat-test"]
+# Native soak of the same image (hv/src/observer_pi.rs): EL2 installs it
+# from a main-thread exit, samples trampoline time, checks the ring against
+# the SUB link and can fetch it through a CI-V mailbox. RAM-boot tests only.
+observer-pi = ["subcpu-real", "ic9700/link-timing"]
+guest-ohs = ["ic9700", "ic9700/guest-ohs", "bcm2710-net?/guest-ohs", "bcm2711?/guest-ohs"]
+# TEST ONLY (fw_try --test-ohs-store-log): after the replacement firmware's hand-over,
+# print every CS1/CS2/port-10/DMA store, serial latch and sub frame it makes
+# (hv/src/ohs_store_log.rs), to diff a card's mode change against stock's.
+ohs-store-log = ["guest-ohs", "ic9700/ohs-store-log"]
+# QEMU only (OHS_NET=1 tools/ohs_qemu.sh): a plugged-in LAN cable for the
+# guest's ETHER. Ingress arrives as `E` frames on the RF chardev
+# (parts::rflan), egress leaves as `ethernet HEX` lines on its return;
+# tools/qemu_lan.py relays both to passt for DHCP and port forwards.
+# qemu-clock: EL2's trap handling is off the guest's clock. A bit-banged
+# MDIO frame is ~256 trapped PIR stores, ~4 us each under TCG against tens
+# of ns on silicon; charged as guest time it starved ohs9700's lowest task,
+# the WDT feeder, and the WDT reset it every 20-30 s (15 Dec).
+qemu-lan = ["guest-ohs", "qemu", "net", "pi400", "ic9700/ethernet", "qemu-clock"]
+# Ordered TX attempt/guard/reset observation; RAM tests, refusal unchanged.
+test-txcheck = ["guest-ohs", "ic9700/ohs-store-log", "ic9700/front-trace"]
+# TEST ONLY (fw_try --test-rxlevel, QEMU): `rxlevel N` behind RS sets MAIN's receive level in
+# the FPGA detector model (meter and noise), the carrier the RF port gives only on the Pi.
+test-rxlevel = ["test-txcheck"]
+# TEST ONLY (fw_try --test-dspreply, QEMU): `dspreply HEX` behind RS queues one synthetic
+# DV-DSP reply frame on the stub DSP (hv/src/dspreply.rs), for stock's receive-report handling.
+test-dspreply = ["test-txcheck"]
+# TEST ONLY (fw_try --allow-emulated-tx, QEMU only): admit the literal front-panel TRANSMIT
+# key past crates/parts/src/fpctl.rs's tx_guard::panel() refusal, for hv's own TX-model
+# captures where there is no RF output to key. Every other transmit-capable key and every CI-V
+# 1C 00/01/02 path stay refused (crates/tx-guard's own feature docstring).
+allow-emulated-tx = ["tx-guard/allow-emulated-tx"]
+# TEST ONLY (fw_try --test-micptt, QEMU only, with --allow-emulated-tx): admit the literal
+# front-panel MIC_PTT key past crates/parts/src/fpctl.rs's tx_guard::panel() refusal, so the
+# DISPLAY P31 mic-PTT contact (front in-reg10 bit0, MAIN source 0x400) can be asserted while
+# tracing stock's mic-PTT read. No RF output to key; every other transmit-capable key and every
+# CI-V keying path stay refused (crates/tx-guard's own feature docstring).
+test-micptt = ["tx-guard/test-micptt"]
+# TEST ONLY (fw_try --test-periph-window): every trapped peripheral store
+# and read in a window around each key-up and unkey (hv/src/periph_window.rs).
+# Observes only; combines with test-txcheck.
+test-periph-window = ["guest-ohs"]
+# TEST ONLY (fw_try --test-dma4-rearm, QEMU): each DMA4 (DR_MOD) re-arm store
+# with its time, guest mode, SVC LR/stack and lateness after the set it
+# answers (hv/src/dma4_rearm.rs). Observes only.
+test-dma4-rearm = ["guest-ohs"]
+# TEST ONLY (fw_try --test-regcat): the register catalogue - every trapped
+# store from reset folded into per-register runs, the first read of each
+# register, a snapshot at each scripted step (hv/src/regcat.rs). Observes only.
+test-regcat = ["guest-ohs"]
+# MODEL (fw_try --cold-power): radios/ic9700/src/cold.rs, the IC-9700's power
+# session as a cold boot meets it. Changes guest-visible timing (the FPGA takes
+# Step A's 2.05 s, the DSP its own boot), so it is opt-in.
+cold-power = ["ic9700", "ic9700/cold-power"]
+# TEST ONLY (fw_try --test-coldtrace, QEMU): the cold-boot reference trace -
+# regcat's ordered store runs plus txcheck's wire lines, with every port-10
+# serial word printed rather than only those that differ from the one before
+# (stock's power-on init writes several identical select words back to back,
+# and a V0 diff must see each). tools/coldboot_ref.py reads it. Observes only.
+test-coldtrace = ["test-regcat", "test-txcheck"]
+# TEST ONLY (fw_try --test-pirtrace, QEMU): every ETHER PIR access, writes
+# and reads alike, unfolded, as `pir:` lines (hv/src/pirtrace.rs) - regcat
+# logs only the first-ever read of an address, which hides all but one bit
+# of an MDIO read frame. Observes only.
+test-pirtrace = ["guest-ohs"]
+# TEST ONLY (fw_try --test-vgcap): every access to the 2D/OpenVG engine,
+# unfolded and in order, with its clock gate, GIC lines, the VDC5 and the
+# tessellator's command lists at each kick (hv/src/vgcap.rs). Observes only.
+test-vgcap = ["guest-ohs"]
+# TEST ONLY (fw_try --test-f9aleave): every SoC/board register the OHS card
+# loader leaves at its jump into a RAM-pushed image, read side-effect-free
+# at the trampoline's WDT arming store (hv/src/f9aleave.rs). Observes only.
+test-f9aleave = ["guest-ohs"]
+# TEST ONLY (fw_try --test-giccsnap): the GIC CPU interface (soft-vgic, so it traps and
+# regcat records it), the guest CP15/MMU state and stock's descriptors for the GIC pages
+# at a set guest time (hv/src/giccsnap.rs). Observes only, bar one restored priority byte.
+test-giccsnap = ["guest-ohs", "soft-vgic"]
+# TEST ONLY (fw_try --test-handover-census): the silicon census's 3,101 readable
+# registers as hv holds them when the SD hook jumps into the card image, for
+# tools/handover_census.py diff (hv/src/handover_census.rs). Observes only.
+test-handover-census = ["guest-ohs"]
+# TEST ONLY (fw_try --test-scif4-latched-err): at the same hand-over trigger
+# as test-f9aleave (the card loader trampoline's WDT arming store), SCIF4
+# (the front panel) starts the handed-over image with FSR.BRK and LSR.ORER
+# already latched, as a real break or FIFO overrun could leave them while
+# the loader still polled (hv/src/scif_latched_err.rs), to reproduce a
+# silicon crash hv's SCIF model cannot reach on its own (its wire is
+# perfect: crates/rza1/src/scif.rs). Observes nothing; changes SCIF4 state.
+test-scif4-latched-err = ["guest-ohs"]
+# The same latch with no hand-over to wait for: armed from power-on, for
+# tools/ohs_qemu.sh's flash-stub path (OHS_HV_TEST=scif4-latched-err), where
+# stock never runs and the image's first SCIF4 SCSCR store is the trigger.
+test-scif4-latched-err-at-start = ["test-scif4-latched-err"]
+# TEST ONLY (fw_try --test-ramwatch): every write to a few watched ranges of
+# guest RAM (ICOM_HV_RAMWATCH, default j1dsnap's EXEC tail and SVC stack
+# top) from power-on: CPU stores by A72 watchpoint plus a one-instruction
+# step, the models' bus-master writes through hv-core's write-watch hook,
+# and anything else by shadow compare (hv/src/ramwatch.rs). Observes only;
+# the guest runs slower around each watched store.
+test-ramwatch = ["guest-ohs", "hv-core/write-watch"]
+# TEST ONLY (fw_try --test-scope-pub): once a second, scope unit 0's
+# publication state and each MAIN routing guard as `sp:` lines
+# (hv/src/netlink.rs scope_pub). Observes only.
+test-scope-pub = ["guest-ohs"]
+# TEST ONLY (fw_try --test-dsplink-trace): the DV DSP link from reset with
+# the executing C5517 - CS2 stores, folded register polls and every wire
+# byte (hv/src/dsplink_trace.rs). Observes only.
+test-dsplink-trace = ["guest-ohs", "dsp-c5517", "ic9700/dsp-peer-capture"]
+# Exclusive RAM-only D-STAR observer; no emulated TX feature.
+dstargate = ["guest-ohs", "ic9700/dstargate"]
+# V1 SD-boot loader: report the CPU state and slot A's CRC when the main page
+# is fetched again after the loader rewrote it (hv/src/v1check.rs). Observes only.
+test-v1 = ["ic9700"]
+# Q5: fill internal RAM with an address pattern, list never-written pages at
+# the end (hv/src/ramfill.rs).
+test-ramfill = ["ic9700"]
+# Recovery proof from cold boot through three MAIN resets; RAM tests only.
+test-wdt-recovery = ["guest-ohs", "ic9700/ohs-store-log"]
+# Stock 9700 Ethernet/RS-BA1 through the Pi socket bridge, receive only.
+ether9700 = ["ic9700", "net", "pi400", "ic9700/ethernet", "bcm2710-net/ether9700"]
+# TEST ONLY (fw_try --ohs-net): see bcm2710-net's Cargo.toml.
+ohs9700-relay = ["ether9700", "bcm2710-net/ohs9700-relay"]
+ic7610 = ["dep:ic7610", "bcm2710-net?/serial7610"]
+# Option B: Main on core 0, SUB on core 1; panel worker on core 2.
+ic7610-dual = ["ic7610", "pi400", "ic7610/dual", "gfx3d?/ic7610-display"]
+# Standalone external monitor: SUB's composed LCD only, at 800x600.
+# Reuses panel2d's compositor/core-2 worker and the shared HDMI framebuffer.
+ic7610-hdmi = ["ic7610-dual", "panel2d"]
+# Diagnostic: retain every Main dirty-flag store and both CPUs' paint stores.
+ic7610-gate-trace = ["ic7610-dual", "ic7610/gate-trace"]
+# Diagnostic: the host plays Main through the published CS2 fixture.
+ic7610-seeded = ["ic7610-dual"]
+# A/B diagnostic: icom-emu's 1 ms SUB command pulse, in addition to OSTM.
+ic7610-command-tick = ["ic7610-dual"]
+# The host, also chosen at build time, exactly one (the Makefile's HOST):
+# the Zero 2 W (BCM2710, the default) or the Pi 400 (BCM2711). Only the
+# host crates and this binary know which.
+bcm2710 = ["dep:bcm2710"]
+pi400 = ["dep:bcm2711", "bcm2710-net?/pi400"]
+# The Pi 400 with the Zero's software virtual GIC (every guest GIC access
+# trapped, the IRQ line through HCR_EL2.VI) instead of the GIC-400's list
+# registers: the "before" of the hardware vGIC's measurements, in an
+# otherwise identical image.
+soft-vgic = ["pi400"]
+# For QEMU's raspi3b: its PM model resets the moment the watchdog is
+# armed, rather than when the count runs out, so arming is skipped (a
+# hang there is ended by killing QEMU, and a reset exits it under
+# -no-reboot). Never for the board.
+qemu = ["bcm2710?/qemu", "bcm2711?/qemu", "bcm2710-net?/qemu"]
+# Standalone IC-9700 RAM card flow: PL011 is receive-only fpctl, AUX is
+# SCIF0. No host SD, USB or network driver is started by this QEMU profile.
+# Use the Pi 4's normal virtual GIC, also exercised by stock idle-RX.
+# Add soft-vgic explicitly when investigating the software interface.
+qemu-sd = ["qemu", "guest-ohs", "net", "pi400", "stolen-time", "bcm2711?/log-1m"]
+# Observe stock updater writes; exclusive RAM media, no physical outputs.
+ic9700-update-trace = ["qemu-sd", "ic9700/subcpu-trace", "ic9700/civ-paced"]
+# Bounded, receive-only CI-V acceptance harness over QEMU's console.
+qemu-civ = ["qemu"]
+# Fixed read-only firmware-mod acceptance script; never enabled in Pi images.
+fwmod-flow = ["ic7300", "qemu-civ"]
+# Paired release acceptance adds only a scope key and a fixed model-ID read.
+ic7300-release-test = ["fwmod-flow"]
+# Standalone single CPU TCG tests: exclude host model work from radio time.
+qemu-clock = ["qemu"]
+# Receive-only 9700 pipe harness; no host network device.
+qemu-dd = ["qemu-clock", "ic9700"]
+# The 3D radio on HDMI, rendered on core 1 by the GPU: `render` on the
+# Zero (bcm2710-gfx, V3D 2.1), `render42` on the Pi 400 (bcm2711-gfx, V3D
+# 4.2); both are the same renderer (crates/gfx3d) and set `rendering`,
+# which is what the code tests. Without one, core 0 copies the LCD flat
+# into the firmware's or zboot's framebuffer.
+render = ["rendering", "bcm2710", "dep:bcm2710-gfx"]
+render42 = ["rendering", "pi400", "dep:bcm2711-gfx"]
+rendering = []
+# The flat panel (panel2d.rs, input::flat): the LCD large with a strip of
+# keys on core 1 instead of the 3D radio, for the Pi 4's 800x480 official
+# touchscreen (23 Nov 2026). It keeps render42's LCD publishing and input
+# queue, and starts no 3D renderer.
+panel2d = ["render42", "dep:gfx3d"]
+# The renderer's old three-quarter view, swaying, instead of face-on.
+render-sway = ["render", "bcm2710-gfx/sway"]
+# The same on the Pi 400, at the display's own size: its V3D renders the
+# whole radio in about 13 ms, so a camera that moves every frame fits.
+render42-sway = ["render42", "bcm2711-gfx/sway"]
+# A scripted pointer (radios/<radio>/src/demo.rs) works the 3D radio's
+# controls during the run, through picking, gestures and fpctl, so the
+# whole input path can be checked on the board with no device plugged in.
+demo-input = ["rendering"]
+# The network on core 3 (bcm2710-net): Ethernet (USB on the Zero, GENET on
+# the Pi 400), DHCP, and TCP ports for the radio's CI-V and the live
+# receiver (rf_bridge.py). The host feature picks the Ethernet.
+net = ["dep:bcm2710-net", "bcm2710-net/rtos", "hv-core/rtos"]
+# IC-7300/IC-7610: control, CI-V and RX audio on core 3.
+rsba1 = ["net", "bcm2710-net/rsba1"]
+# Wi-Fi on the Pi 400 and Pi 4, beside GENET (host/net wifi3.rs,
+# notes/wifi.md): the CYW43456 joins the network packed into the image
+# (tools/wifi_stage.sh, pack_image.py --wifi), and every port is on both
+# interfaces, Ethernet preferred.
+wifi = ["net", "pi400", "bcm2710-net/wifi"]
+# The AKP03E stream controller on the Pi 4's USB (host/net usb3.rs,
+# input::deck): its knobs and keys work the radio, and while it is
+# plugged in the flat panel leaves out its on-screen strip.
+iq-playback = ["deck"]
+faithful-9700 = ["ic9700", "ic9700/faithful-rx", "iq-playback", "bcm2710-net/faithful-9700"]
+deck = ["net", "pi400", "bcm2710-net/usb"]
+# The Zero-style USB Gigabit adapter beside GENET and Wi-Fi.
+usb-eth = ["net", "pi400", "bcm2710-net/usb-eth"]
+usb-gps = ["net", "pi400", "bcm2710-net/usb-gps", "ic705?/usb-gps", "ic9700?/usb-gps"]
+# Pi 4B USB-C device function; separate from the VL805 USB-A host.
+# First board integration: IC-7610 Main, with USB taking CI-V ownership.
+usb-gadget = ["ic7610-dual", "usb-device"]
+# IC-9700 USB AF replaces the TCP 7308 speaker stream in this opt-in profile.
+ic9700-usb-codec = ["ic9700", "net"]
+usb-gadget-9700 = ["ic9700-usb-codec", "pi400", "usb-device", "bcm2710-net/usb-gadget-9700"]
+usb-device = ["net", "bcm2710-net/usb-gadget", "dep:usbgadget"]
+usb-key = ["net", "pi400", "bcm2710-net/usb-key"]
+usb-audio = ["net", "pi400", "bcm2710-net/usb-audio"]
+usb-audio-diag = ["usb-audio", "bcm2710-net/usb-audio-diag"]
+# Wi-Fi alone: GENET is never started, so a run proves every port over
+# Wi-Fi with the cable still in.
+wifi-only = ["wifi", "bcm2710-net/wifi-only"]
+wifi-radio = ["wifi", "ic705", "ic705/wifi-radio", "bcm2710-net/wifi-radio"]
+# A GDB stub for the guest on tcp 7304 (hv/src/gdb.rs, crates/gdbstub):
+# breakpoints, watchpoints, single steps and memory, with the guest's
+# clock stopped while it is halted. Costs the guest two loads per exit
+# while no debugger is busy; tools/gdb.sh connects from the build host.
+gdb = ["net", "bcm2710-net/gdb", "dep:gdbstub"]
+# Bounded PC samples at existing timer exits; control and offline analysis.
+fwtrace = ["net", "hv-core/fwtrace", "bcm2710-net/fwtrace"]
+# Firmware-free QEMU fixture only: two private HVCs synchronize and inspect
+# the real crash path. Omitted from every normal/picked build.
+crash-selftest = ["pidebug", "qemu"]
+# Parity diagnostics: arm before the network/guest, without a control-port race.
+fwtrace-boot = ["fwtrace"]
+# A debug tap on tcp 7306: the exact SSIF0 RX L words the IC-7300's CPU
+# reads, streamed raw for a decoder outside the guest (notes/ft8.md,
+# radios/ic7300's own `ft8tap`, bcm2710-net's). The IC-7300 is the only
+# radio that wires it up (hv/src/main.rs); `?` so building another radio
+# with this feature on does nothing rather than failing.
+ft8tap = ["net", "bcm2710-net/ft8tap", "ic7300?/ft8tap"]
+# Started from board 1's card by the picker: the EEPROM saved to the card,
+# `radio` lines on the fpctl port, and no time limit (hv/src/card.rs).
+card = ["net"]
+# The Pi 4's radio picker, the program its card boots into (hv/src/
+# picker.rs): a page of radio tiles on the 7-inch touchscreen, each radio
+# started from its image in the card's radios folder through zboot's
+# mailbox. Built with a radio feature whose guest it never starts, as
+# `launcher` is.
+netboot = ["net", "pi400", "bcm2710-net/netboot"]
+# fw_try's RAM-only Pi 4 image (bcm2710-net/ram-try): open network defaults, never saved.
+ram-try = ["net", "pi400", "bcm2710-net/ram-try", "bcm2711?/ram-try"]
+# TEST ONLY (fw_try --test-rf-network): the RAM try takes a receive feed on tcp 7301 from boot.
+ram-try-rf = ["ram-try", "bcm2710-net/ram-try-rf"]
+picker = ["bcm2710-net/self-update", "usb-gps", "usb-audio", "panel2d", "net", "bcm2710-net/stick-install", "usb-eth", "bcm2710-net/pi4"]
+# A radio the Pi 4's picker starts (hv/src/picked.rs): its settings saved
+# to the card's radios folder, and the back key beside its LCD.
+# The 16 MiB code slot fits USB speaker audio and USB I/Q playback.
+picked = ["usb-key", "sd-image", "usb-gps", "panel2d", "net", "bcm2710-net/pi4", "usb-audio-diag", "iq-playback"]
+# LAN profiles also include the separate USB Ethernet radio interface.
+# net_radios adds usb-eth + rsba1 for IC-7300/IC-7610, wifi-radio for Wi-Fi 705.
+picked-lan = ["picked", "usb-eth"]
+# The picker and installer the card boots into, instead of a radio
+# (hv/src/launcher.rs). Still built with a radio feature, whose code it
+# does not run: the hypervisor is built per radio, and this saves a
+# second binary crate for one entry point.
+launcher = ["card"]
+# OpenVG drawn both ways, the fast paths and the reference raster, with
+# every row compared (the report's "check" counts): the proof on the
+# firmware's own drawing that the two agree. Slower than either alone.
+vg-check = []
+# OpenVG as it was before the draw-cost work: the reference raster only,
+# every FIFO word completed on its own (no batching), and slices bounded
+# by cost units alone (no time limit). The "before" of a measurement, in
+# an otherwise identical image.
+vg-reference = []
+# Stolen time (hv_core::guestclock): the guest's clock stands still while
+# EL2 draws for OpenVG or does its own housekeeping, and catches up while
+# the guest idles, up to MAX_DEBT_MS behind the wall. Required by IC-705's
+# SUB deadline profile and IC-7300 timing; opt-in for other single-CPU radios.
+stolen-time = []
+# TEST ONLY (radios/ic9700 Cargo.toml): the key jack reads closed, so stock
+# E1.50 keys its keyer from boot. Refused with Pi card/picker builds.
+test-keyjack-closed = ["ic9700", "ic9700/test-keyjack-closed"]
+# TEST ONLY (fw_try --test-cwjack, QEMU only): see radios/ic9700/Cargo.toml.
+test-cwjack = ["ic9700", "ic9700/test-cwjack"]
+# TEST ONLY (crates/rza1 src/test_stimulus.rs): bus masters slow to stop,
+# for the replacement firmware's hand-over. Same refusal as test-keyjack-closed.
+test-dma-slow-stop = ["rza1/test-dma-slow-stop"]
+# TEST ONLY (radios/ic9700 src/subcpu_knobs.rs): scripted ADC drift and a
+# late send-now for the real sub CPU, from ICOM_HV_SUBCPU_KNOBS at build
+# time, with the soak's link counters on the UART. RAM boots only.
+test-subcpu-knobs = ["subcpu-real", "ic9700/test-subcpu-knobs"]
+# TEST ONLY (fw_try --test-sub-stall, QEMU RAM boots with --test-txcheck):
+# scheduled silent windows in the SUB model, printed as txcheck subev= lines.
+test-sub-stall = ["ic9700/test-sub-stall"]
+# TEST ONLY (fw_try --test-front-paced, QEMU): the radio crate's existing paced
+# SCIF0/SCIF4 profile. E1.50's SCIF4 ISR keeps only the last byte it drains, so
+# when EL2 latency lets the front model land two bytes in one interrupt a key
+# frame is lost: on 16 Dec 2026 two of eight TRANSMIT presses never reached
+# stock that way and looked like stock ignoring a press. Silicon's front unit
+# clocks bytes out at the line rate, so pacing is the faithful choice for key
+# timing captures.
+test-front-paced = ["ic9700/civ-paced"]
+test-openvg-no-ack = ["rza1/test-openvg-no-ack"]
+# TEST ONLY, RAM-only Pi 4 (fw_try --test-bandtrace): band-change control
+# writes on the UART (src/bandtrace.rs). Observes only.
+test-ic9700-bandtrace = ["ic9700", "ic9700/fpga-trace", "ic9700/subcpu-trace"]
+# DEBUG ONLY: log every SPIBSC0, CPG and port-9 access with PC and time
+# (main.rs spibsc_trace), to compare boot-flash drivers. Floods the UART.
+spibsc-trace = []
+# DEBUG ONLY: the IC-9700 FPGA's scope control words and mailbox commit/ack
+# in order with PC and time (main.rs spibsc_trace). Floods the UART.
+scope-trace = []
+# DEBUG ONLY: the IC-9700 sub-CPU link (SCIF3) as E1.50 drives it: frames
+# raw and decoded, replies, the handshake lines (P5_5, P0_5, P5_4, P5_3)
+# and port 0/5 function registers, SCIF3 registers, DMA ch15, with PC and
+# time (main.rs spibsc_trace, sat_test.rs). Floods the UART.
+subcpu-trace = ["ic9700-sat-test", "ic9700/subcpu-trace"]
+# Only the SUB link's per-window byte events (wire: sub-wire), without
+# subcpu-trace's line per port access: quiet enough for long QEMU runs.
+subcpu-wire = ["ic9700-sat-test", "ic9700/subcpu-trace"]
+# Standalone receive-only UART capture of every CPU hardware store, including
+# X's parameter bank and GPIO's short path; disabled until requested.
+ic9700-modechange-trace = ["ic9700-fpga-trace", "ic9700/subcpu-trace", "ic9700/dsp-peer-capture"]
+# The "before" of each of the trap fast paths (notes/fastpath.md), in an
+# otherwise identical image: the guest's CPACR accesses through the full
+# exit instead of answered in the vector (vectors.s, `sync32`).
+slow-cpacr = []
+# GIC accesses through the full exit instead of `fast_gic`'s short path.
+slow-mmio = []
+# Every short-path GIC access also run the ordinary way and compared (the
+# value, the whole GIC, no deadline moved, no drawing): the proof that the
+# short path changes nothing. Slower than either; never in a timed run.
+fast-check = []
+# The main image's MMIO traps by guest address and direction: counts,
+# handler time and whole-exit time, the top 15 of each in the report
+# (hv/src/prof.rs). For choosing what the fast path takes; it costs two
+# counter reads and a table update per exit, so never in a timed run.
+mmio-profile = []
+# Standalone emulator inventory; emits first address/direction/width witnesses.
+mmio-census = ["ic9700-sat-test"]
+
+[lib]
+path = "src/observation_tests.rs"
+
+[[bin]]
+name = "icom-hv"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+tx-guard = { path = "../crates/tx-guard" }
+usbgadget = { path = "../host/usbgadget", optional = true }
+hv-core = { path = "../crates/hv-core" }
+rza1 = { path = "../crates/rza1" }
+bcm2710 = { path = "../host/bcm2710", optional = true }
+bcm2711 = { path = "../host/bcm2711", optional = true }
+bcm2710-gfx = { path = "../host/bcm2710-gfx", optional = true }
+bcm2711-gfx = { path = "../host/bcm2711-gfx", optional = true }
+gfx3d = { path = "../crates/gfx3d", optional = true }
+ic7300 = { path = "../radios/ic7300", optional = true }
+ic705 = { path = "../radios/ic705", optional = true }
+ic9700 = { path = "../radios/ic9700", optional = true }
+ic7610 = { path = "../radios/ic7610", optional = true }
+# fpctl, which takes the pointer's lines on core 0 as it would a client's.
+parts = { path = "../crates/parts" }
+# The queue those lines arrive on, and the panel state sent back.
+input = { path = "../crates/input" }
+bcm2710-net = { path = "../host/net", optional = true }
+cardstore = { path = "../crates/cardstore" }
+gdbstub = { path = "../crates/gdbstub", optional = true }

@@ -1,0 +1,245 @@
+[package]
+name = "bcm2710-net"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The hypervisor's network: Ethernet and TCP/IP on core 3, polled, and
+# the byte rings that join its sockets to the radio on core 0. The
+# Ethernet is the host's: a USB adapter on the Zero (the default), the BCM2711's
+# own GENET on the Pi 400 (`pi400`, which hv turns on for that host). One
+# crate rather than two so both hosts run the same services, ports and
+# control port (core3.rs).
+
+[lib]
+test = true
+
+[features]
+# Only IC-7300 guest builds expose its second external serial wire.
+serial7300 = []
+# Reuse the bounded 7309 service with the IC-7610 SCIF6 wire.
+serial7610 = ["serial7300"]
+# IC-9700 REMOTE on 7309 and DATA on 7310.
+serial9700 = ["serial7300"]
+guest-ohs = ["serial7300", "ic9700/guest-ohs"]
+ic9700-regrank = ["pi400"]
+rtos = ["hv-core/rtos"]
+itrace = ["pidebug"]
+sd-image = ["usb"]
+# Stock raspi4b lacks GENET. Keep owner-core diagnostics/card captures
+# running without touching its absent MMIO; no network ports are claimed.
+qemu = []
+pidebug = ["pi400", "gdb", "hv-core/pidebug"]
+# Only explicit IC-9700 builds read the private table file on mounted USB.
+faithful-9700 = ["parts/table-rx"]
+usb-gps = ["usb", "vl805/usb-gps", "dep:gps"]
+fwtrace = ["hv-core/fwtrace"]
+# GDB's remote protocol on tcp 7304 (links::GDB_PORT), for hv's debugger
+# (hv's `gdb` feature). Off, the port is not opened at all.
+gdb = []
+# The Pi 400: GENET and its PHY (genet3.rs) in place of the Zero's USB
+# adapter. The Zero is what is built without it, and its two crates stay
+# plain dependencies even then: making them optional behind a `zero`
+# feature changed this crate's feature set on the Zero, which reordered
+# the IC-9700's image (LTO lays functions out by mangled name, and the
+# names hash the features). Nothing on the Pi 400 names them, so rustc
+# never links them there.
+pi400 = ["dep:bcm2711", "dep:genet", "dep:fatfs", "dep:zboot-slots", "smoltcp/socket-udp"]
+# The Pi 4B on the Pi 400's build: only its GENET delay differs (genet/pi4).
+netboot = ["pi4"]
+# A test image fw_try boots into RAM (tools/fw_try --host pi4): it has no card
+# driver, so it cannot read the stick's host.settings; start from the open
+# defaults, as a netboot image does, rather than the locked policy a damaged
+# file gets. It is only reachable by someone who already holds the control port.
+ram-try = ["pi400"]
+# TEST ONLY (fw_try --test-rf-network): a RAM try's RF port (tcp 7301) open from boot. The RF
+# slot is a saved card setting, and a RAM try has no card to load it from or save it to, so its
+# `rf RADIO kiwi` is refused and the port stays shut: a recording could never be fed to it.
+ram-try-rf = ["ram-try"]
+pi4 = ["pi400", "genet/pi4"]
+# Wi-Fi beside GENET on the Pi 400 and Pi 4 (wifi3.rs, notes/wifi.md):
+# the CYW43456 by host/cyw43, a second smoltcp interface with its own
+# DHCP, every service on both. It needs a heap (heap.rs), so it brings the
+# global allocator with it. The firmware and the network come in the
+# image's payload (wifi.rs).
+wifi = ["pi400", "dep:cyw43", "cyw43/cr4"]
+# USB on the Pi 4 and Pi 400 (usb3.rs): the VL805 behind PCIe, driven
+# from core 3, for the AKP03E stream controller (its keys and knobs
+# as fpctl lines, its key screens drawn).
+usb = ["pi400", "dep:vl805", "dep:akp03e"]
+# Playback only, with cooperative discovery and independent speaker PCM.
+usb-gadget = ["pi4", "dep:usbgadget"]
+usb-key = ["usb-audio"]
+usb-audio = ["usb", "vl805/usb-audio"]
+usb-audio-diag = ["usb-audio", "vl805/usb-audio-diag"]
+# Only the picker installs board images from USB. Radio builds keep their
+# existing USB and trial behaviour.
+stick-install = ["usb"]
+self-update = ["stick-install", "pi400", "dep:ed25519-dalek", "dep:sha2"]
+# Third wired route and live GENET experiments, only on BCM2711.
+usb-eth = ["usb", "bcm2710-usb/usb-eth", "bcm2710-usb/axge-only", "vl805/usb-eth", "genet/diagnostics"]
+# Wi-Fi alone: GENET is not brought up at all, so a run proves every
+# service over Wi-Fi with the Ethernet cable still plugged in.
+wifi-only = ["wifi"]
+wifi-radio = ["wifi", "guest-udp", "cyw43/wifi-radio", "hv-core/wifi-radio", "ic705/wifi-radio"]
+# A debug tap on tcp 7306: a copy of SSIF0 RX L as the radio's CPU reads
+# it (links::FT8TAP, radios/ic7300's own `ft8tap`), for a decoder outside
+# the guest. See links.rs's port table.
+ft8tap = []
+# The guest's own UDP sockets on the host's addresses (guest_udp.rs): the
+# IC-705's WLAN module carries its firmware's RS-BA1 server. hv turns it on
+# for the IC-705 only, so the other radios' images do not change.
+# Also opens raw USB CDC port B on tcp 7307 (aux705.rs) and the port A
+# multi-client CI-V mux on tcp 7300 (civ705.rs).
+guest-udp = ["guest-lan"]
+# Shared Pi socket transport. Keep 705's USB mux/auxiliary services separate.
+guest-lan = ["hv-core/guest-net", "smoltcp/socket-udp", "smoltcp/socket-dns"]
+ether9700 = ["pi400", "guest-lan"]
+# TEST ONLY (fw_try --ohs-net): a second, isolated TCP relay interface
+# bridging the Pi's own tcp 2323/17301 to OHS firmware's network console
+# and RAM loader (192.0.2.2:2323/:9701) across ether9700's virtual cable.
+# No change to the UDP relay or the cable's own gateway address.
+ohs9700-relay = ["ether9700", "dep:ic9700", "dep:rza1"]
+
+rsba1 = ["smoltcp/socket-udp"]
+
+# Capture-only stereo UAC1 and two inert-modem ACM ports.
+usb-gadget-9700 = ["usb-gadget"]
+# One CI-V ACM port, capture+playback stereo UAC1 (PCM2901E's channel count).
+usb-gadget-7300 = ["usb-gadget"]
+
+[dependencies]
+ed25519-dalek = { version = "2.2.0", default-features = false, optional = true }
+sha2 = { version = "0.10.9", default-features = false, optional = true }
+usbgadget = { path = "../usbgadget", optional = true }
+tx-guard = { path = "../../crates/tx-guard" }
+gps = { path = "../../crates/gps", optional = true }
+rsba1 = { path = "../../crates/rsba1" }
+speaker-wire = { path = "../../crates/speaker-wire" }
+parts = { path = "../../crates/parts" }
+bcm2710 = { path = "../bcm2710" }
+bcm2710-usb = { path = "../usb" }
+bcm2711 = { path = "../bcm2711", optional = true }
+# ohs9700-relay only: the cable's own gateway identity (ic9700::lan::
+# GATEWAY/CABLE_MAC), so the relay's second interface answers to it
+# rather than a distinct address the guest's firmware never DHCP'd with.
+ic9700 = { path = "../../radios/ic9700", features = ["ethernet"], optional = true }
+rza1 = { path = "../../crates/rza1", features = ["ether-wire"], optional = true }
+genet = { path = "../genet", optional = true }
+cyw43 = { path = "../cyw43", optional = true }
+vl805 = { path = "../xhci", optional = true }
+akp03e = { path = "../../crates/akp03e", optional = true }
+hv-core = { path = "../../crates/hv-core" }
+# The remote pointer's lines, and the word they move (input::share).
+input = { path = "../../crates/input" }
+# zboot's network-boot mailbox, for the control port's `boot` (ctl.rs).
+cardstore = { path = "../../crates/cardstore" }
+# Installing to the Pi's own card and confirming a trial there
+# (cardinstall.rs): zboot's slot code and the FAT code under it, ported
+# from the sibling kernel. The Pi 400's only; the Zero's card is its own design
+# (crates/cardstore).
+fatfs = { path = "../../crates/fatfs", optional = true }
+zboot-slots = { path = "../../crates/zboot-slots", optional = true }
+# TCP/IP: pure Rust, no_std, 0BSD; no allocator (fixed socket storage).
+# Only what is used: Ethernet, IPv4, TCP, DHCP, and answering ping (which
+# the sibling kernel found it had left out by accident, and missed). Its
+# dependencies are MIT/Apache-2.0, Unlicense/MIT and 0BSD: no GPL.
+smoltcp = { version = "0.14", default-features = false, features = ["medium-ethernet", "proto-ipv4", "socket-tcp", "socket-dhcpv4", "auto-icmp-echo-reply"] }
+
+[dev-dependencies]
+vl805 = { path = "../xhci" }
+ed25519-dalek = { version = "2.2.0", default-features = false }
+sha2 = { version = "0.10.9", default-features = false }
+cyw43 = { path = "../cyw43", features = ["cr4"] }
+cardstore = { path = "../../crates/cardstore", features = ["testkit"] }
+ic7300 = { path = "../../radios/ic7300" }
+ic7610 = { path = "../../radios/ic7610" }
+ic9700 = { path = "../../radios/ic9700", features = ["ethernet"] }
+ic705 = { path = "../../radios/ic705" }
+hv-core = { path = "../../crates/hv-core", features = ["testkit", "guest-net"] }
+rza1 = { path = "../../crates/rza1" }
+# cardinstall.rs's tests, which run whatever the features.
+fatfs = { path = "../../crates/fatfs" }
+zboot-slots = { path = "../../crates/zboot-slots" }
+
+# The IC-705 timer bridge's regression (hv/src/netlink_udp705.rs against the
+# real guest_udp Ports). guest_udp is compiled only for unit tests or with
+# guest-udp, and an integration test links the library without cfg(test), so
+# the test needs the feature. make test runs it with the feature on.
+[[test]]
+name = "netlink_udp705"
+required-features = ["guest-udp"]
+
+[[test]]
+name = "wlan705"
+required-features = ["guest-udp"]
+
+[[test]]
+name = "wlan705_lan"
+required-features = ["guest-udp"]
+
+[[test]]
+name = "netlink_aux705"
+required-features = ["guest-udp"]
+
+[[test]]
+name = "civ705"
+required-features = ["guest-udp"]
+
+[[test]]
+name = "usb_eth"
+required-features = ["usb-eth"]
+
+[[test]]
+name = "third_interface"
+required-features = ["usb-eth"]
+
+[[test]]
+name = "genet_control"
+required-features = ["usb-eth"]
+
+[[test]]
+name = "wifi_radio"
+required-features = ["wifi-radio"]
+
+[[test]]
+name = "settings"
+required-features = ["usb-eth"]
+
+[[test]]
+name = "ether9700"
+required-features = ["ether9700"]
+
+[[test]]
+name = "ohs9700_relay"
+required-features = ["ohs9700-relay"]
+
+[[test]]
+name = "sdimage"
+required-features = ["sd-image"]
+
+# CI-V fuzzing exercises the IC-705 multi-client mux too.
+[[test]]
+name = "fuzz_civ"
+required-features = ["guest-udp"]
+
+[[test]]
+name = "fuzz_inputs"
+required-features = ["guest-udp"]
+
+[[test]]
+name = "serial7300"
+required-features = ["serial7300"]
+
+# Sustained sessions use card-backed policies and the real USB CI-V service.
+[[test]]
+name = "tcp_streaming"
+required-features = ["pi400", "serial7300"]
+
+[[test]]
+name = "serial7610"
+required-features = ["serial7610"]
+
+[[test]]
+name = "upload_robust"
+required-features = ["pi400"]

@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned, so a rebuild in a year produces the same image.
+channel = "1.98.1"
+targets = ["aarch64-unknown-none-softfloat"]
+components = ["llvm-tools", "rustfmt", "clippy"]
+profile = "minimal"

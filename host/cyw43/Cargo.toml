@@ -1,0 +1,26 @@
+[package]
+name = "cyw43"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The Broadcom/Cypress SDIO Wi-Fi chips' station driver, ported from
+# the sibling kernel's drivers/cyw43 (d8be6efb3, same owner) with its code
+# unchanged: chip.rs (backplane, download, boot), sdio.rs (CMD52/53 over
+# a host-supplied controller), protocol.rs (SDPCM/BCDC), station.rs
+# (scan, join, events), hostsup.rs (WPA2-PSK on the host, for firmware
+# without a supplicant) and settings.rs. Provenance: LICENSES/wifi-whd.txt
+# and LICENSES/wifi-9front.txt. Board addresses, clocks and timing come
+# from the caller through sdio::Host (host/net's wifi3.rs on the Pi 400).
+#
+# It allocates (frames, scan results, events), so a build that links it
+# needs a global allocator: host/net's `wifi` feature brings one.
+
+[lib]
+test = true
+
+[features]
+# The Pi 400's CYW43456 (Cortex-R4, RAM at a base, no firmware
+# supplicant). Off, only the Zero 2 W's CYW43436 path is compiled.
+cr4 = []
+wifi-radio = []

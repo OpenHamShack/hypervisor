@@ -1,0 +1,15 @@
+[package]
+name = "zboot-slots"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# zboot's install, trial and confirmation on the Pi 400 / Pi 4 card
+# (the sibling kernel's bsp/pi400/zboot slots.rs; src/lib.rs says what was taken).
+# no_std + alloc, like the FAT code under it; host/net runs it on the
+# network core for the control port's `install` and hv's confirmation.
+[dependencies]
+fatfs = { path = "../fatfs" }
+
+[dev-dependencies]
+hv-core = { path = "../hv-core" }

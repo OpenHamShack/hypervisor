@@ -1,0 +1,5 @@
+[package]
+name = "gps"
+edition.workspace = true
+version.workspace = true
+license.workspace = true

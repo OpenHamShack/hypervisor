@@ -1,0 +1,8 @@
+# IC-9700 receive mode change to FM (the companion app's RX-only console line), then
+# read the mode back over CI-V. console-send is a no-op in the model backend
+# and is honoured by the firmware backend / real radio.
+rx-frequency 145500000
+console-send mode fm
+sleep 1
+shot fm-mode
+civ fefea2e004fd

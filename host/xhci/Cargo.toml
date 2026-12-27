@@ -1,0 +1,29 @@
+[package]
+name = "vl805"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# USB on the BCM2711: the PCIe root complex, the VL805's xHCI and the walk
+# to a device, from the sibling kernel's bsp/pi400 (same owner). No dependencies,
+# no allocator; the network core drives it (host/net usb3.rs). The PCIe
+# and xHCI register facts come from edk2-platforms (BSD-2-Clause-Patent)
+# and FreeBSD (ISC) as the sibling kernel records: LICENSES/.
+
+[lib]
+test = true
+
+[dependencies]
+tx-guard = { path = "../../crates/tx-guard" }
+
+[features]
+usb-eth = []
+usb-gps = ["usb-audio"]
+
+# Polled UAC1 playback; no extra DMA memory in builds without it.
+usb-audio = []
+usb-audio-diag = ["usb-audio"]
+
+[[test]]
+name = "audio"
+required-features = ["usb-audio"]

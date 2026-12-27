@@ -1,0 +1,59 @@
+The Pi 400's Wi-Fi chip (CYW43456) in drivers/cyw43/src/chip.rs, the
+section at its end under the `cr4` feature, is newly written for
+this project. The facts it rests on that WHD (LICENSES/wifi-whd.txt) does
+not give for this chip were read in 9front's Broadcom SDIO Wi-Fi driver,
+which is MIT-licensed; no code was copied, and no Linux brcmfmac, Circle or
+other GPL driver was opened.
+
+Reference file (accessed 2026-11-14):
+https://raw.githubusercontent.com/9front/9front/front/sys/src/9/bcm/ether4330.c
+Its licence: 9front's lib/legal/NOTICE ("Plan 9 from Bell Labs is
+provided under the terms of the MIT license ... Any additions or changes
+... made by 9front are also provided under the same MIT License, unless
+otherwise indicated"; none of its listed exceptions covers this file),
+and lib/legal/mit, reproduced below.
+
+Facts taken:
+1. The chip ID register reads 0x4345 with revision 9 on the CYW43456, and
+   Raspberry Pi's brcmfmac43456-sdio.{bin,txt,clm_blob} are its firmware,
+   NVRAM and regulatory data (ether4330.c's firmware table).
+2. Its ARM is a Cortex-R4, core ID 0x83E, with no SOCSRAM core.
+3. The CR4's registers: capability at +0x04, whose bits 3:0 and 7:4 are two
+   bank counts to be added; bank index at +0x40; bank info at +0x44, whose
+   bits 5:0 + 1 give the bank's size in 8 KiB units.
+4. The CR4's RAM starts at backplane address 0x198000; the NVRAM, the
+   length token in the last word and the shared pointer are placed
+   relative to that base and that size.
+5. The core is held halted (wrapper I/O control bit 0x20, "Cr4Cpuhalt")
+   while RAM is written; the firmware's first 32-bit word is written to
+   backplane address 0 before the halt is released.
+6. 9front keeps the firmware's power saving off for this chip (and the
+   43430). Noted, not followed by default: the Zero's power-save policy
+   (platform::power::wifi_save) is used and the board decides.
+
+Facts 2, 3's register offsets and 5 agree with WHD's CR4 handling for
+other chips (whd_chip.c), so only fact 4's base and fact 1's revision
+rest on 9front alone. The board checks them: the driver reads the start
+of RAM back after the download and refuses a base that does not hold it.
+
+----
+Copyright (c) 2021 Plan 9 Foundation
+Copyright (c) 20XX 9front authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

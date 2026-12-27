@@ -1,0 +1,8 @@
+# Standalone Cortex-A9 instruction text for debugger and trace consumers.
+# No platform integration or dependencies: this crate moves to icom-hv intact.
+[package]
+name = "armdis"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]

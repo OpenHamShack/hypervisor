@@ -1,0 +1,35 @@
+FreeBSD bcm2838_pci.c and bcm2838_xhci.c (Dr Robert Harvey Crowston, ISC)
+Reference for the BCM2711 PCIe root complex's reset sequence, register
+offsets, inbound window arithmetic, config-space index/data window and
+the rule that bus 0 beyond the root port must not be probed, in
+bsp/pi400/src/pcie.rs; and for the VL805's position (bus 1, device 0,
+function 0), its firmware register (config 0x50), the device-address
+word the VideoCore is handed and the reason the load is needed on
+newer Pi 4 revisions, in bsp/pi400/src/pcie.rs and mbox.rs.
+Read 12 November 2026 from the FreeBSD project's public GitHub mirror,
+each file's licence header fetched and checked first:
+https://github.com/freebsd/freebsd-src/blob/main/sys/arm/broadcom/bcm2835/bcm2838_pci.c
+  (last changed in commit a05af6ddf9016e4ea4f0b361aa674e7ece6fe7ec)
+https://github.com/freebsd/freebsd-src/blob/main/sys/arm/broadcom/bcm2835/bcm2838_xhci.c
+  (7634043970078f63eea03bb8975bd3fe1e883130)
+
+The driver names Linux's and OpenBSD's drivers for the same block as
+where its DMA limit came from. We consulted the ISC FreeBSD files only;
+we did not read Linux's pcie-brcmstb.c, drivers/firmware/raspberrypi.c,
+U-Boot or circle.
+
+SPDX-License-Identifier: ISC
+
+Copyright (c) 2020 Dr Robert Harvey Crowston <crowston@protonmail.com>
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

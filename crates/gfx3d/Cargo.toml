@@ -1,0 +1,36 @@
+[package]
+name = "gfx3d"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The 3D radio's renderer, less the GPU: the model turned into vertices,
+# indices and texels, the guest's LCD composited, the face-on camera and
+# the moving knobs and keys, the damaged tiles, pointer input, the
+# statistics, and the frame loop itself, generic over a `Gpu`. Both Pis'
+# renderers are this crate plus a backend: host/bcm2710-gfx (the Zero 2
+# W's VideoCore IV, V3D 2.1) and host/bcm2711-gfx (the Pi 400's
+# VideoCore VI, V3D 4.2). no_std, no heap, no registers; tested on the
+# build host.
+[dependencies]
+# VDC5's scanout, which the LCD texture is composited from.
+rza1 = { path = "../rza1" }
+# The radio's 3D asset reader.
+radio3d = { path = "../radio3d" }
+# Pointer input: picking, gestures, the queue to core 0.
+input = { path = "../input" }
+
+[features]
+# Pull the IC-7300's embedded 3D asset so the renderer tests can load it.
+# OFF by default; the asset lives in radios/ic7300 and is excluded from the
+# public release tarball.
+model3d = ["ic7300/model3d"]
+ic7610-display = ["rza1/ic7610-display"]
+# The camera's old three-quarter view, swaying 9 degrees either way over
+# 24 s, instead of the fixed face-on view the radio is used from.
+sway = []
+
+[dev-dependencies]
+hv-core = { path = "../hv-core", features = ["testkit"] }
+# The IC-7300's asset, for the loader's and the input's tests.
+ic7300 = { path = "../../radios/ic7300" }

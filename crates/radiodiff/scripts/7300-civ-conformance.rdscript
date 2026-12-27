@@ -1,0 +1,56 @@
+# IC-7300 CI-V conformance corpus capture recipe (companion to
+# crates/radiodiff/src/civ_corpus_ic7300.rs's IC7300_CIV_FACTS table).
+#
+# Phase 3 (design fork 6 resolved): one civ line per fact in the table, in
+# table order, matching the full tools/coverage_7300.py-sourced set
+# (civ_corpus_ic7300.rs's module docs explain exactly which rows and why,
+# and which were excluded: tx/cw/tuner/power/rf-* and front-panel-tainted
+# reads). script.rs now classifies CI-V commands (read/write/transmit)
+# instead of banning writes outright, so the set-then-read-back sequences
+# this file carries (band/VFO/mode/filter/memory/attenuator/PBT/AGC/
+# scope/SET-item/RTTY-mode) parse and run as one continuous sequence, the
+# same order the source rows assume. Still no front-panel steps: only
+# facts reachable through CI-V alone are in the table.
+#
+# Still not the full 57-row coverage_7300.py plan -- tools/fw_try --host
+# qemu refuses any radio but the IC-9700 (tools/fw_try:2015), so this
+# cannot be grown with a fresh disposable QEMU capture yet. Add a line
+# here AND a matching fact in civ_corpus_ic7300.rs together, in lockstep,
+# never one without the other, or the opt-in live test desyncs.
+sleep 45
+shot before
+civ fefe94e01900fd
+civ fefe94e003fd
+civ fefe94e004fd
+civ fefe94e0050040070700fd
+civ fefe94e003fd
+civ fefe94e00603fd
+civ fefe94e0060102fd
+civ fefe94e004fd
+civ fefe94e0060101fd
+civ fefe94e004fd
+civ fefe94e0060102fd
+civ fefe94e00700fd
+civ fefe94e0050040070700fd
+civ fefe94e00701fd
+civ fefe94e0050000201400fd
+civ fefe94e003fd
+civ fefe94e0080002fd
+civ fefe94e007fd
+civ fefe94e009fd
+civ fefe94e0050000100700fd
+civ fefe94e01120fd
+civ fefe94e011fd
+civ fefe94e01100fd
+civ fefe94e01407fd
+civ fefe94e0161201fd
+civ fefe94e01612fd
+civ fefe94e0161202fd
+civ fefe94e0271001fd
+civ fefe94e0271000fd
+civ fefe94e01a0500210050fd
+civ fefe94e01a050021fd
+civ fefe94e01a0500210128fd
+civ fefe94e00604fd
+civ fefe94e0060102fd
+shot after

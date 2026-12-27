@@ -1,0 +1,16 @@
+[package]
+name = "c55x"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Allocation-free C55x decoder and partial functional interpreter"
+
+[features]
+# Host diagnostic only: the I/O-space tap in src/regcat.rs.
+regcat = []
+
+[dependencies]
+
+[[example]]
+name = "peer_host"
+crate-type = ["cdylib"]

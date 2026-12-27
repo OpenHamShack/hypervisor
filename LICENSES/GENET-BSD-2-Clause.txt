@@ -1,0 +1,55 @@
+FreeBSD sys/arm64/broadcom/genet/if_genet.c and if_genetreg.h (BSD-2-Clause)
+Reference for the BCM2711 GENET v5 Ethernet MAC in host/genet/src/lib.rs:
+the register offsets and bit names (system, interrupt, RBUF/TBUF, UniMAC,
+MDIO, the receive filter, the DMA ring and descriptor layout), the reset,
+DMA ring and enable order, the MDIO command sequence, and how the RGMII
+out-of-band register and the MAC's speed field follow the PHY's link.
+
+Fetched 12 November 2026 from the project's public GitHub repository,
+each file's licence header read and checked before anything else in it:
+https://github.com/freebsd/freebsd-src/blob/96a550e9dd892f24a479da00ead93fbfaafb7733/sys/arm64/broadcom/genet/if_genet.c
+https://github.com/freebsd/freebsd-src/blob/96a550e9dd892f24a479da00ead93fbfaafb7733/sys/arm64/broadcom/genet/if_genetreg.h
+  (commit 96a550e9dd892f24a479da00ead93fbfaafb7733, 1 August 2025, the
+  newest to touch that directory on the fetch date)
+Local reference SHA-256:
+fbf5c90dd089fa759e04dd0c72f97e688bfc97e2855d65011cf42d4511cfd459  if_genet.c
+5af53d306f839dc4742a52201059bdeadc7a305bee77cf686b45e8df69035b6e  if_genetreg.h
+
+if_genetreg.h says it is derived from NetBSD's bcmgenetreg.h (same
+authors, same licence); if_genet.c says it is derived from NetBSD's
+bcmgenet.c and FreeBSD's if_awg.c. Only the two FreeBSD files above were
+read. FreeBSD's PHY driver for Broadcom PHYs (sys/dev/mii/brgphy.c) was
+fetched, found to be BSD-4-Clause by its header, and deleted unread: the
+PHY is driven with IEEE 802.3 clause 22 registers only. No Linux
+(bcmgenet.c, its device trees), U-Boot, circle or libcec source was
+opened.
+
+The MAC address comes from the VideoCore's property mailbox (tag
+0x00010003, "get board MAC address"), from Raspberry Pi's public mailbox
+property-interface documentation.
+
+-----------------------------------------------------------------------------
+
+Copyright (c) 2020 Michael J Karels
+Copyright (c) 2016, 2020 Jared McNeill <jmcneill@invisible.ca>
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.

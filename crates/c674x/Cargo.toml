@@ -1,0 +1,13 @@
+[package]
+name = "c674x"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Clean-room C674x decoder and bounded, allocation-free packet interpreter"
+
+[dependencies]
+
+[dev-dependencies]
+parts = { path = "../parts" }
+ic7300 = { path = "../../radios/ic7300" }
+hv-core = { path = "../hv-core" }

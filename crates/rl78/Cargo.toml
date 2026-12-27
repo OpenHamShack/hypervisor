@@ -1,0 +1,11 @@
+[package]
+name = "rl78"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+snapshot = ["dep:hv-core", "hv-core/snapshot"]
+
+[dependencies]
+hv-core = { path = "../hv-core", optional = true }

@@ -1,0 +1,101 @@
+tianocore edk2-platforms: the Raspberry Pi 4 UEFI firmware's BCM2711 PCIe
+root complex and mailbox files (BSD-2-Clause-Patent)
+Reference for the PCIe root complex's register block address, register
+names and offsets, the bring-up order, the inbound/outbound window
+encodings and the config-space index/data mechanism in
+bsp/pi400/src/pcie.rs and bsp/pi400/src/map.rs; and for the
+NOTIFY_XHCI_RESET mailbox tag's number and one-word message in
+bsp/pi400/src/mbox.rs. From the same RpiMbox.h and RpiFirmwareDxe.c
+(read again 14 November): the GPIO expander's tags GET_GPIO_STATE
+0x00030041 and SET_GPIO 0x00038041, its line numbers (RPI_EXP_GPIO_BT 0,
+RPI_EXP_GPIO_WIFI 1) and their 128 offset, for the Pi 400's BT_ON in
+kernel/src/bluetooth.rs and `pi400 expgpio` in kernel/src/pi400.rs.
+Read 12 November 2026 from the project's public GitHub repository, each
+file's licence header fetched and checked first:
+https://github.com/tianocore/edk2-platforms/blob/master/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2711.h
+  (last changed in commit bad0b9134b0e4a4e60d083c3d697d5ad99c2a7e9)
+https://github.com/tianocore/edk2-platforms/blob/master/Silicon/Broadcom/Bcm27xx/Library/Bcm2711PciHostBridgeLib/Bcm2711PciHostBridgeLibConstructor.c
+  (e599180a4e3f80a21437c8f7d25d26d70d67aaf7)
+https://github.com/tianocore/edk2-platforms/blob/master/Silicon/Broadcom/Bcm27xx/Library/Bcm2711PciSegmentLib/PciSegmentLib.c
+  (e599180a4e3f80a21437c8f7d25d26d70d67aaf7)
+https://github.com/tianocore/edk2-platforms/blob/master/Silicon/Broadcom/Bcm27xx/Bcm27xx.dec
+  (b26c406249e99cf6993abb8af26ec649ef4fe0e8)
+https://github.com/tianocore/edk2-platforms/blob/master/Platform/RaspberryPi/RPi4/RPi4.dsc
+  (4db2845d14425599238be86b8a73d288f7c0b4a6)
+https://github.com/tianocore/edk2-platforms/blob/master/Platform/RaspberryPi/Include/IndustryStandard/RpiMbox.h
+  (1b29e916076a8f595204f0d901a0e5dd7372c756)
+https://github.com/tianocore/edk2-platforms/blob/master/Platform/RaspberryPi/Drivers/RpiFirmwareDxe/RpiFirmwareDxe.c
+  (c8295e076affae5cf04fd4234db13a0e025f44e1)
+
+The host bridge constructor's own header says its information was
+"sourced from" the Raspberry Pi Linux tree's pcie-brcmstb.c and
+bcm2838.dtsi. We consulted the BSD-2-Clause-Patent edk2 files only; we
+did not read Linux's pcie-brcmstb.c, its device trees, U-Boot or circle.
+
+Additional hardware references (public documents, not redistributed):
+Broadcom's "BCM2711 ARM Peripherals" (the PCIe address range in 1.2.1,
+figure 1; the ETH_PCIe interrupt table in 6.2.5), the PCI Local Bus and
+PCI Express base specifications (the config header, BARs, bridge bus
+numbers and memory window, the Link Status register), and Intel's xHCI
+specification for everything past the controller's BAR.
+
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+Copyright (c) 2019, Jeremy Linton
+Copyright (c) 2019, Pete Batard <pete@akeo.ie>.
+Copyright (c) 2017, Linaro Ltd. All rights reserved.
+Copyright (c) 2007 - 2012, Intel Corporation. All rights reserved.
+Copyright (c) 2020, Pete Batard <pete@akeo.ie>
+Copyright (c) 2019, ARM Limited. All rights reserved.
+Copyright (c) 2017-2020, Andrei Warkentin <andrey.warkentin@gmail.com>
+Copyright (c) 2016, Linaro, Ltd. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+Subject to the terms and conditions of this license, each copyright
+holder and contributor hereby grants to those receiving rights under
+this license a perpetual, worldwide, non-exclusive, no-charge,
+royalty-free, irrevocable (except for failure to satisfy the conditions
+of this license) patent license to make, have made, use, offer to sell,
+sell, import, and otherwise transfer this software, where such license
+applies only to those patent claims, already acquired or hereafter
+acquired, licensable by such copyright holder or contributor that are
+necessarily infringed by:
+
+(a) their Contribution(s) (the licensed copyrights of copyright holders
+    and non-copyrightable additions of contributors, in source or binary
+    form) alone; or
+
+(b) combination of their Contribution(s) with the work of authorship to
+    which such Contribution(s) was added by such copyright holder or
+    contributor, if, at the time the Contribution is added, such addition
+    causes such combination to be necessarily infringed. The patent
+    license shall not apply to any other combinations which include the
+    Contribution.
+
+Except as expressly stated above, no rights or licenses from any
+copyright holder or contributor is granted under this license, whether
+expressly, by implication, estoppel or otherwise.
+
+DISCLAIMER
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

@@ -1,0 +1,12 @@
+# radiodiff golden v1 | crates/radiodiff/scripts/9700-mode-change.rdscript
+STEP
+STEP
+STEP
+STEP
+REG|fm-mode|0|0|720:8ac2760,724:0|0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+NA|display||no framebuffer without firmware + VDC5 rendering
+NA|audio||no audio without the firmware-driven receive chain
+NA|iq||no LAN I/Q without the ethernet firmware path
+NA|lan||no LAN frames without the ethernet firmware path
+STEP
+NA|civ||model backend has no CI-V codec; the firmware backend / real radio answer CI-V

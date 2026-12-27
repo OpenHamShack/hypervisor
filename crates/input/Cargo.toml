@@ -1,0 +1,13 @@
+[package]
+name = "input"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# Pointer input for the 3D radio: picking a control under a screen point,
+# turning pointer gestures into fpctl command lines, and the lock-free
+# hand-offs between the cores that carry them. Radio-agnostic (it takes a
+# radio3d::panel table) and host-agnostic (no registers), so all of it is
+# tested on the build host.
+[dependencies]
+radio3d = { path = "../radio3d" }

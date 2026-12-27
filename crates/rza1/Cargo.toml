@@ -1,0 +1,33 @@
+[package]
+name = "rza1"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+test = true
+
+[features]
+# Bounded Ethernet frame DMA, used by the IC-9700 LAN bridge.
+ether-wire = []
+# Optional diagnostic observer of completed bus bytes, including NACKs.
+riic-trace = []
+
+snapshot = ["hv-core/snapshot"]
+ic7610-display = []
+# Port B's queues enlarge USB's state; only the 705 needs them. Leave the
+# default layout unchanged so the 7300/9700 images retain their bytes.
+usb-cdc-aux = []
+# Cable lifecycle is used only by the IC-705.
+usb-hotplug = []
+# TEST ONLY (src/test_stimulus.rs): masters slow to stop, for hand-over
+# code that must cope. Never in a radio build; hv refuses card builds.
+test-dma-slow-stop = []
+test-openvg-no-ack = []
+
+[dependencies]
+tx-guard = { path = "../tx-guard" }
+hv-core = { path = "../hv-core" }
+
+[dev-dependencies]
+hv-core = { path = "../hv-core", features = ["testkit"] }

@@ -1,0 +1,12 @@
+[package]
+name = "deskabi"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The shared window between the sibling kernel (its own kernel and Desk apps, at EL1)
+# and hv on a radio core (EL2): notes/desk-radios.md section 3, and the ABI
+# in src/lib.rs. Vendored into the sibling kernel project under libs/icom/, whose rules forbid
+# new dependencies, so this crate has none and never will: everything,
+# including the fake radio both sides test against, is in here.
+[dependencies]

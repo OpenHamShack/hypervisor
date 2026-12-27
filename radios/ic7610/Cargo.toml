@@ -1,0 +1,32 @@
+[package]
+name = "ic7610"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# Embed the 3D radio-model asset (radios/ic7610/asset/). OFF by default so a
+# public build compiles without the asset directory, which is excluded from
+# the release tarball. When off, model::ASSET is an empty slice.
+model3d = []
+snapshot = ["hv-core/snapshot", "rza1/snapshot", "parts/snapshot"]
+default = []
+gate-trace = ["hv-core/stage2-extra-table"]
+dual = ["rza1/ic7610-display", "gfx3d/ic7610-display"]
+
+[dependencies]
+tx-guard = { path = "../../crates/tx-guard" }
+hv-core = { path = "../../crates/hv-core" }
+rza1 = { path = "../../crates/rza1" }
+parts = { path = "../../crates/parts" }
+# The control table's types (src/model.rs).
+radio3d = { path = "../../crates/radio3d" }
+
+[dev-dependencies]
+gfx3d = { path = "../../crates/gfx3d" }
+hv-core = { path = "../../crates/hv-core", features = ["testkit"] }
+
+# Host-only C ABI for the Unicorn CPU harness; never linked into hv.
+[[example]]
+name = "firmware_host"
+crate-type = ["cdylib"]

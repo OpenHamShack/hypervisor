@@ -1,0 +1,15 @@
+[package]
+name = "gdbstub"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# GDB's Remote Serial Protocol for an AArch32 guest: packet framing, the
+# commands, the register layout and target description, and a walk of the
+# guest's short-descriptor page tables. No registers and no hypervisor
+# state: the hypervisor implements `stub::Target`, so all of it is tested
+# on the build host. Written from GDB's published protocol documentation
+# (the manual's "Remote Protocol" appendix), not from gdbserver's or QEMU's
+# sources.
+[dependencies]
+tx-guard = { path = "../tx-guard" }

@@ -1,0 +1,12 @@
+[package]
+name = "akp03e"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The Ajazz AKP03E stream controller's output side: its commands, the
+# key pictures (a label, JPEG-encoded) and the state that sends them a
+# report at a time. No hardware, no allocator: the USB transport is
+# host/net's (usb3.rs), the input side is input::deck.
+[lib]
+test = true

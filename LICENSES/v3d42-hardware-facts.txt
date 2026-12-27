@@ -1,0 +1,89 @@
+Provenance for the V3D 4.2 code used in host/bcm2711-gfx and host/qpu42. The record below is reproduced unchanged.
+
+V3D 4.2 hardware facts taken from the Linux kernel's v3d DRM driver
+(GPL-2.0+), by Brian's decision on 13 November 2026: "Take the facts
+from the Linux driver, none of the code." A one-off exception to the
+no-GPL rule, for the V3D 4.2 work only. No code, function, sequence,
+structure, comment or name beyond the register and bit names needed to
+refer to the facts was copied; libs/v3d42 and kernel/src/gpu42.rs are
+written independently in this project's style.
+
+Repository: https://github.com/torvalds/linux, tag v6.12, fetched as
+raw files on 13 November 2026:
+  drivers/gpu/drm/v3d/v3d_regs.h
+  drivers/gpu/drm/v3d/v3d_mmu.c
+  drivers/gpu/drm/v3d/v3d_gem.c
+  drivers/gpu/drm/v3d/v3d_sched.c
+(each begins "SPDX-License-Identifier: GPL-2.0+"). Nothing else from
+the kernel tree was opened.
+
+Facts taken (register offsets are bytes from the hub's or the core's
+base; "bit n" is a single bit, "a:b" a field):
+
+Hub (v3d_regs.h):
+  AXICFG 0x000 (MAX_LEN 3:0); UIFCFG 0x004; IDENT0 0x008; IDENT1 0x00C
+  (NCORES 11:8, NHOSTS 15:12, REV 7:4, TVER 3:0, WITH_L3C bit 16,
+  WITH_TFU 17, WITH_TSY 18, WITH_MSO 19); IDENT2 0x010 (WITH_MMU bit 8,
+  L3C_NKB 7:0); IDENT3 0x014 (IPREV 15:8, IPIDX 7:0).
+  INT_STS 0x050, INT_SET 0x054, INT_CLR 0x058, INT_MSK_STS 0x05C,
+  INT_MSK_SET 0x060, INT_MSK_CLR 0x064: bits TFUF 0, TFUC 1, MSO 2,
+  MMU_CAP 3, MMU_PTI 4, MMU_WRV 5.
+  MMUC_CONTROL 0x1000: ENABLE bit 0, FLUSH bit 1, FLUSHING bit 2, CLEAR
+  bit 3 (before 7.1).
+  MMU_CTL 0x1200: ENABLE bit 0, TLB_STATS_ENABLE 1, TLB_CLEAR 2,
+  TLB_STATS_CLEAR 3, TLB_CLEARING 7, WRITE_VIOLATION_EXCEPTION 9,
+  WRITE_VIOLATION_INT 10, WRITE_VIOLATION_ABORT 11, WRITE_VIOLATION 12,
+  PT_INVALID_ENABLE 16, PT_INVALID_EXCEPTION 17, PT_INVALID_INT 18,
+  PT_INVALID_ABORT 19, PT_INVALID 20, CAP_EXCEEDED_EXCEPTION 24,
+  CAP_EXCEEDED_INT 25, CAP_EXCEEDED_ABORT 26, CAP_EXCEEDED 27.
+  MMU_PT_PA_BASE 0x1204 (the page table's physical address >> 12);
+  MMU_HIT 0x1208; MMU_MISSES 0x120C; MMU_STALLS 0x1210; MMU_ADDR_CAP
+  0x1214 (ENABLE bit 31, MPAGE 11:0); MMU_SHOOT_DOWN 0x1218 (SHOOTING
+  bit 29, SHOOT bit 28, PAGE 27:0); MMU_BYPASS_START 0x121C;
+  MMU_BYPASS_END 0x1220; MMU_VIO_ID 0x122C; MMU_ILLEGAL_ADDR 0x1230
+  (ENABLE bit 31, the rest a page number >> 12); MMU_VIO_ADDR 0x1234;
+  MMU_DEBUG_INFO 0x1238 (PA_WIDTH 11:8, VA_WIDTH 7:4, VERSION 3:0).
+
+Page table (v3d_mmu.c, v3d_gem.c): one flat table of 32-bit entries,
+one per 4 KB page of GPU virtual address, 4 MB long (so 4 GB of
+virtual space); entry = physical page number (address >> 12, below
+2^24) | VALID bit 28 | WRITEABLE bit 29 | SUPERPAGE bit 31 (1 MB
+superpages: every entry of the megapage filled); GPU virtual address
+0 is not given out ("various bits of HW" treat it specially); the
+MMU_ILLEGAL_ADDR register names a page faults are redirected to.
+
+Core (v3d_regs.h):
+  IDENT0 0x000 (VER 31:24); IDENT1 0x004 (VPM_SIZE 31:28, NSEM 23:16,
+  NTMU 15:12, QUPS 11:8, NSLC 7:4, REV 3:0); IDENT2 0x008 (BCG_INT
+  bit 28); MISCCFG 0x018 (QRMAXCNT 3:1, OVRTMUOUT bit 0).
+  L2CACTL 0x020: L2CENA bit 0, L2CDIS bit 1, L2CCLR bit 2.
+  SLCACTL 0x024: ICC 3:0, UCC 11:8, TDCCS 19:16, TVCCS 27:24.
+  L2TCACTL 0x030: L2TFLS bit 0, FLM 2:1 (flush 0, clear 1, clean 2),
+  TMUWCF bit 8. L2TFLSTA 0x034, L2TFLEND 0x038.
+  INT_STS 0x050, INT_SET 0x054, INT_CLR 0x058, INT_MSK_STS 0x05C,
+  INT_MSK_SET 0x060, INT_MSK_CLR 0x064: FRDONE bit 0, FLDONE 1,
+  OUTOMEM 2, SPILLUSE 3, TRFB 4, QPU 27:16.
+  CLE: CT0CS 0x100, CT1CS 0x104, CT0EA 0x108, CT1EA 0x10C, CT0CA 0x110,
+  CT1CA 0x114, CT0RA 0x118, CT1RA 0x11C, CT0LC 0x120, CT1LC 0x124,
+  CT0PC 0x128, CT1PC 0x12C, PCS 0x130, BFC 0x134, RFC 0x138, CT1CFG
+  0x144, CT1TILECT 0x148, CT1TSKIP 0x14C, CT1PTCT 0x150, CT0QTS 0x15C
+  (ENABLE bit 1), CT0QBA 0x160, CT1QBA 0x164, CT0QEA 0x168, CT1QEA
+  0x16C, CT0QMA 0x170, CT0QMS 0x174, CT1QCFG 0x178 (MCDIS bit 0,
+  ETSFLUSH 1, ETPROC 6, ETFILT 7).
+  PTB: BPCA 0x300, BPCS 0x304, BPOA 0x308, BPOS 0x30C, BXCF 0x310
+  (CLIPDISA bit 0, RWORDERDISA bit 1).
+  ERR_STAT 0xF20 (bits 0-15: VPAEABB, VPAERGS, VPAEBRGL, VPAERRGL,
+  VPMEWR, VPMERR, VPMERNA, VPMEWNA, VPMEFNA, VPMEAS, VDWE, VCDE, VCDI,
+  VCMRE, VCMBE, L2CARE).
+
+Values written (v3d_gem.c, v3d_sched.c, v3d_mmu.c), as facts about
+what the hardware expects: the L2C is invalidated with L2CCLR | L2CENA;
+the L2T with L2TFLSTA 0, L2TFLEND ~0 and L2TCACTL = L2TFLS | FLM;
+the slice caches with 0xF in each of the four SLCACTL fields; the
+binner's tile state is given as CT0QTS = ENABLE | address, its tile
+allocation as CT0QMA/CT0QMS, lists as CTnQBA/CTnQEA, and BPOS is
+zeroed before a bin; the MMU is enabled with MMU_PT_PA_BASE = table
+>> 12, MMU_ILLEGAL_ADDR = page >> 12 | ENABLE, MMU_CTL = ENABLE |
+PT_INVALID_ENABLE and the ABORT/INT bits, MMUC_CONTROL = ENABLE; a
+TLB flush is MMU_CTL |= TLB_CLEAR then wait for TLB_CLEARING to drop,
+and MMUC_CONTROL = FLUSH | ENABLE then wait for FLUSHING to drop.

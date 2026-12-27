@@ -1,0 +1,38 @@
+[package]
+name = "bcm2710-gfx"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The renderer on the Pi's own GPU: V3D for the 3D, the HVS for the
+# display, the VideoCore mailbox to power them. no_std and no heap: it
+# runs on core 1 from fixed memory (bcm2710::memmap::GPU).
+[lib]
+test = true
+
+[dependencies]
+bcm2710 = { path = "../bcm2710" }
+# The renderer's front end, shared with the Pi 400: the frame loop, the
+# model, the LCD, damage, the camera and input.
+gfx3d = { path = "../../crates/gfx3d" }
+# The radio's 3D asset reader.
+radio3d = { path = "../../crates/radio3d" }
+
+[features]
+# Pull the IC-7300's embedded 3D asset so the loader/golden tests can load it.
+# OFF by default; the asset lives in radios/ic7300 and is excluded from the
+# public release tarball.
+model3d = ["ic7300/model3d"]
+# The camera's old three-quarter view, swaying 9 degrees either way over
+# 24 s, instead of the fixed face-on view the radio is used from.
+sway = ["gfx3d/sway"]
+
+[dev-dependencies]
+hv-core = { path = "../../crates/hv-core" }
+# The IC-7300's asset, for the loader's tests.
+ic7300 = { path = "../../radios/ic7300" }
+
+# The shaders are assembled on the build host (build.rs), so the
+# renderer carries their words and no assembler.
+[build-dependencies]
+qpu = { path = "../qpu" }

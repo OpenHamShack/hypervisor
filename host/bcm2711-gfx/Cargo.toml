@@ -1,0 +1,32 @@
+[package]
+name = "bcm2711-gfx"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The renderer's GPU on the Pi 400: VideoCore VI's V3D 4.2 for the 3D,
+# the firmware's frame buffer for the display. The front end (the frame
+# loop, the model, the LCD, damage, input) is crates/gfx3d, the same as
+# the Zero's. no_std and no heap: it runs on core 1 from fixed memory
+# (bcm2711::memmap::GPU).
+[lib]
+test = true
+
+[dependencies]
+gfx3d = { path = "../../crates/gfx3d" }
+bcm2711 = { path = "../bcm2711" }
+
+[features]
+# Pull the IC-7300's embedded 3D asset so the upload tests can load it. OFF by
+# default; the asset lives in radios/ic7300 and is excluded from the public
+# release tarball.
+model3d = ["ic7300/model3d"]
+sway = ["gfx3d/sway"]
+
+[dev-dependencies]
+ic7300 = { path = "../../radios/ic7300" }
+radio3d = { path = "../../crates/radio3d" }
+
+# The shaders are generated and assembled on the build host (build.rs).
+[build-dependencies]
+qpu42 = { path = "../qpu42" }

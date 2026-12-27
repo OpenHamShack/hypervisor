@@ -1,0 +1,13 @@
+[package]
+name = "fatfs"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The sibling kernel's FAT code, the part zboot's slot
+# code uses (src/lib.rs says what was taken and why it is a copy). no_std
+# + alloc: on the board it runs on the network core under the install
+# arena's allocator (host/net), and the tests run it on the build host.
+[dependencies]
+# CRC-32, the one icom-hv checks images with.
+hv-core = { path = "../hv-core" }

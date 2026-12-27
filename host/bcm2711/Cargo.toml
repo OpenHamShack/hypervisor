@@ -1,0 +1,26 @@
+[package]
+name = "bcm2711"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+test = true
+
+[dependencies]
+hv-core = { path = "../../crates/hv-core" }
+hostfb = { path = "../fb" }
+[features]
+guest-ohs = []
+# QEMU's raspi4b: its PM model resets the moment the watchdog is armed
+# (as raspi3b's does), so arming is skipped there.
+qemu = []
+# A 1 MiB UART ring for hv's qemu-sd profile, whose host sampler reads it over QMP
+# (tools/ic9700_sd_qemu.py). Not plain `qemu`: other QEMU flows read the ring through
+# the control port's `read log`, sized for the Pi's 64 KiB.
+log-1m = []
+# fw_try's RAM-only Pi 4 target: no serial follower, no cable on the
+# physical UART (uart::putc's busy-wait on its real TX FIFO has nothing
+# draining it but its own baud clock, which still costs real wall time -
+# see the comment at uart::putc).
+ram-try = []

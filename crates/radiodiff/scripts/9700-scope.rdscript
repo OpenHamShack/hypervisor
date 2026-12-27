@@ -1,0 +1,6 @@
+# IC-9700 scope dwell: tune 70 cm and let the waterfall accumulate before
+# snapshotting. Exercises the model clock (sleep advances fpga.step) and, on
+# the firmware/real side, the display and I/Q channels.
+rx-frequency 435000000
+sleep 5
+shot scope-70cm

@@ -1,0 +1,8 @@
+[package]
+name = "rsba1"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+tx-guard = { path = "../tx-guard" }

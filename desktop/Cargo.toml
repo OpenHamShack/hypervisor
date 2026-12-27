@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [".", "fwmod", "audio-output"]
+
+[package]
+name = "icom-hv-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+radio3d = { path = "../crates/radio3d" }
+tx-guard = { path = "../crates/tx-guard" }
+armdis = { path = "../crates/armdis" }
+gdbstub = { path = "../crates/gdbstub" }
+speaker-wire = { path = "../crates/speaker-wire" }
+speaker-output = { path = "audio-output" }
+fwmod = { path = "fwmod" }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+miniz_oxide = "=0.9.1"
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+
+serde_json = "1.0"
+
+[profile.dev]
+debug = 0
+
+[dev-dependencies]
+bcm2710-net = { path = "../host/net" }
+hv-core = { path = "../crates/hv-core" }

@@ -1,0 +1,6 @@
+# IC-9700 boot: settle, then snapshot every channel each radio can give.
+# RX-only. Runs unchanged under tools/fw_try (same grammar as fw_script.py).
+sleep 12
+shot boot-cold
+sleep 3
+shot boot-stable

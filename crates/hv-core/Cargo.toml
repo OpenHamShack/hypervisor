@@ -1,0 +1,35 @@
+[package]
+name = "hv-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+test = true
+
+[features]
+# One more page table for opt-in stage-2 store diagnostics.
+stage2-extra-table = []
+# Level-3 tables for every 2 MB block of guest RAM (fetchcoh's page-by-page
+# execute permission, the IC-9700).
+stage2-ram-pages = []
+rtos = ["dep:sha2"]
+firmware-identity = ["dep:sha2"]
+pidebug = ["dep:sha2"]
+
+snapshot = ["dep:snapshot-derive", "dep:sha2"]
+fwtrace = []
+# TEST ONLY (hv's test-ramwatch): bus masters' writes into guest RAM are
+# reported to a hook (mmio::bus_watch). Off, the hook calls compile away.
+write-watch = []
+# mmio::testkit (a recording IrqSink and a flat GuestMem) for other crates'
+# device tests; never in the hypervisor build.
+testkit = []
+# Socket bridge extensions, selected only by the IC-705.
+guest-net = []
+wifi-radio = []
+
+[dependencies]
+
+snapshot-derive = { path = "../snapshot-derive", optional = true }
+sha2 = { version = "0.10.9", default-features = false, optional = true }

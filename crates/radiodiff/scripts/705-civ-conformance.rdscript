@@ -1,0 +1,49 @@
+# IC-705 CI-V conformance corpus capture recipe (companion to
+# crates/radiodiff/src/civ_corpus_ic705.rs's IC705_CIV_FACTS table).
+#
+# Phase 3 (design fork 6 resolved): one civ line per fact in the table, in
+# table order, matching the full tools/coverage_705.py-sourced set
+# (civ_corpus_ic705.rs's module docs explain exactly which rows and why).
+# script.rs now classifies CI-V commands (read/write/transmit) instead of
+# banning writes outright, so the set-then-read-back sequences this file
+# carries (tune, select VFO, change mode, toggle the scope, set levels)
+# parse and run as one continuous sequence, the same order the source
+# rows assume. Still no front-panel steps: only facts reachable through
+# CI-V alone are in the table, so this stays accurate with none.
+#
+# Still not the full coverage_705.py plan -- tools/fw_try --host qemu
+# refuses any radio but the IC-9700 (tools/fw_try:2015), so this cannot
+# be grown with a fresh disposable QEMU capture yet, and 7 rows needing
+# RF/GNSS/power state are excluded by the coordinator's own decision (see
+# civ_corpus_ic705.rs). Add a line here AND a matching fact in
+# civ_corpus_ic705.rs together, in lockstep, never one without the other,
+# or the opt-in live test desyncs.
+sleep 45
+shot before
+civ fefea4e01900fd
+civ fefea4e007fd
+civ fefea4e00700fd
+civ fefea4e0050000101400fd
+civ fefea4e0060102fd
+civ fefea4e003fd
+civ fefea4e004fd
+civ fefea4e0050000101400fd
+civ fefea4e0050040070700fd
+civ fefea4e003fd
+civ fefea4e0050050125000fd
+civ fefea4e003fd
+civ fefea4e0050000504501fd
+civ fefea4e003fd
+civ fefea4e0050000503304fd
+civ fefea4e003fd
+civ fefea4e0050000101400fd
+civ fefea4e0060501fd
+civ fefea4e004fd
+civ fefea4e0060102fd
+civ fefea4e004fd
+civ fefea4e0271001fd
+civ fefea4e02710fd
+civ fefea4e0060501fd
+civ fefea4e014010200fd
+civ fefea4e014030000fd
+shot after

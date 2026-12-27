@@ -1,0 +1,11 @@
+{
+ "radio": "ic7300",
+ "civ": [
+  {"ask": "03", "answer": ["fe fe e0 94 03 00 00 00 45 01 fd"]}
+ ],
+ "lcd": {
+  "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "after": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+ },
+ "landmarks": {"crash": false}
+}

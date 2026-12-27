@@ -1,0 +1,149 @@
+[package]
+name = "ic9700"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# Embed the 3D radio-model asset (radios/ic9700/asset/). OFF by default so a
+# public build compiles without the asset directory, which is excluded from
+# the release tarball. When off, model::ASSET is an empty slice.
+model3d = []
+# Emulated TX controls only. hv additionally requires its standalone QEMU harness.
+tx-trace = ["fpga-trace"]
+# Read-only requested-path observer; independent of the isolated TX model.
+tx-path = []
+frontcpu-real = ["dep:rl78"]
+# Datasheet protection test mode: BP = 111 at every flash reset.
+flash-bpnv = []
+# TEST ONLY: a configurable synthetic carrier/noise-floor/tones source
+# (src/fpga/scope_testsig.rs) feeding fpga.rs's idle scope clock, so a
+# capture with no RF plugged in shows waterfall content rather than solid
+# black. Off by default: stock scope rows stay all zero, byte-identical.
+scope-testsig = []
+# Original non-Icom guest ABI; never infer this from guest RAM contents.
+guest-ohs = []
+# Local QEMU controller: pace CI-V and front-unit bytes until consumed.
+# Ordinary Pi/network serial retains the normal wire producer.
+civ-paced = []
+# MODEL ONLY: inject PA ADC reply values through the standalone QEMU console.
+thermal-test = []
+# Standalone emulation experiment: sensors and bounded stock TX requests.
+txprotect-test = ["thermal-test"]
+# Sensor/time fixtures shared by stock and an OHS guest; output guards stay on.
+txfixtures = ["txprotect-test"]
+# TEST ONLY: report the key jack's contacts closed (the pre-48eabbb6 model),
+# so E1.50's keyer keys (0x204105fa = 0x13) and a hand-over interlock can be
+# shown to refuse. Every TX guard is unchanged; hv refuses Pi card builds.
+test-keyjack-closed = []
+# TEST ONLY (fw_try --test-cwjack, QEMU with --allow-emulated-tx): the typed
+# `cw-jack MASK` verb (bit0 tip, bit1 ring; set = contact closed) drives the
+# SUB model's key-jack byte 0x33 at run time, as subcpu-real's verb already
+# does for the real SUB, so a script can key E1.50's straight key and keyer
+# element by element. An input only: no guard changes and hv has no RF.
+test-cwjack = []
+fpga-trace = []
+# TEST ONLY: serial latches and sub frames to control_trace, for hv's
+# ohs-store-log (the Pi 4 diff of a hand-over SD card against stock).
+ohs-store-log = []
+# TEST ONLY: MAIN's SCIF4 frames to the front unit (the TX/RX lamps among
+# them) to control_trace, one per FE..FD, for hv's test-txcheck.
+front-trace = []
+# Observation only, including DMA destinations and rejected DSP MOSI.
+dstargate = ["ohs-store-log", "dsp-peer-capture"]
+i2c-trace = []
+# DEBUG ONLY: every sub-CPU request window raw and validated, its replies
+# and its two lines, through control_trace (hv's subcpu-trace).
+subcpu-trace = []
+# Reply-collection timing and the last sends, from the real backend
+# (subcpu_real.rs LinkTiming): for checking a RAM patch leaves the link alone.
+link-timing = ["subcpu-real"]
+# Private STM32 firmware is required; never enabled by default.
+subcpu-real = ["dep:armv6m"]
+# TEST ONLY: scripted ADC drift and late send-now for the real sub CPU,
+# from ICOM_HV_SUBCPU_KNOBS at build time (src/subcpu_knobs.rs). hv refuses
+# it with any Pi card/picker build, so it is only ever a RAM boot.
+test-subcpu-knobs = ["subcpu-real"]
+# TEST ONLY: scheduled silent windows in the SUB model (src/sub_stall.rs),
+# from ICOM_HV_SUB_STALL at build time, with every frame and reply timed
+# through control_trace. For measuring stock's SUB-silence tolerance.
+test-sub-stall = []
+# Private Nios images; absent from all default builds.
+fpga-real = ["dep:nios2"]
+# Expose explicit detector injection for experiments/tests in addition to
+# the default relative-level approximation (see notes/ic9700-fpga-regs.md).
+detector-latch = []
+faithful-rx = ["parts/table-rx"]
+ethernet = ["rza1/ether-wire", "hv-core/guest-net"]
+
+snapshot = ["nios2?/snapshot", "rl78?/snapshot", "armv6m?/snapshot", "hv-core/snapshot", "rza1/snapshot", "parts/snapshot"]
+dsp-peer-capture = []
+# Experimental receive control peer, using private IC331 in AUXF 0. Pi
+# mode-return quiescence and DV samples/audio remain unqualified; see note.
+dsp-c5517 = ["dep:c55x"]
+# HOST DIAGNOSTIC ONLY: the companion chips' register tap (src/regcat.rs) and,
+# with dsp-c5517, the C5517's. tools/regcat.py builds catalogues from it.
+regcat = ["c55x?/regcat"]
+# MODEL (fw_try --cold-power): the power session's cold hardware, src/cold.rs -
+# PWRS rails, timed FPGA configuration, the DSP's self-boot, the SUB's startup
+# gate, SD card power on SDPWS and SDRAM retention across a WDT. Opt-in so
+# every other gate keeps the instant behaviour it was tuned against.
+cold-power = []
+usb-gps = ["dep:gps"]
+
+[dependencies]
+nios2 = { path = "../../crates/nios2", optional = true }
+rl78 = { path = "../../crates/rl78", optional = true }
+c55x = { path = "../../crates/c55x", optional = true }
+armv6m = { path = "../../crates/armv6m", optional = true }
+tx-guard = { path = "../../crates/tx-guard" }
+gps = { path = "../../crates/gps", optional = true }
+hv-core = { path = "../../crates/hv-core" }
+parts = { path = "../../crates/parts" }
+rza1 = { path = "../../crates/rza1", features = ["ether-wire"] }
+# The control table's types (src/model.rs), once the 3D model exists.
+radio3d = { path = "../../crates/radio3d" }
+input = { path = "../../crates/input" }
+
+[dev-dependencies]
+hv-core = { path = "../../crates/hv-core", features = ["testkit"] }
+
+[build-dependencies]
+sha2 = "0.10.9"
+
+[[example]]
+name = "dsp_peer_host"
+crate-type = ["cdylib"]
+required-features = ["dsp-peer-capture"]
+
+[[example]]
+name = "subcpu_probe"
+required-features = ["subcpu-real"]
+
+[[example]]
+name = "subcpu_replay"
+required-features = ["subcpu-real"]
+
+[[example]]
+name = "subcpu_reset"
+required-features = ["subcpu-real"]
+
+[[example]]
+name = "fpga_probe"
+required-features = ["fpga-real"]
+
+[[example]]
+name = "subcpu_unsolicited"
+required-features = ["subcpu-real"]
+
+[[example]]
+name = "subcpu_carry"
+required-features = ["subcpu-real"]
+
+[[example]]
+name = "frontcpu_probe"
+required-features = ["frontcpu-real"]
+
+[[example]]
+name = "subcpu_handover"
+required-features = ["subcpu-real", "snapshot"]

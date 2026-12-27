@@ -1,0 +1,15 @@
+extern crate self as hv_core;
+#[path="crc32.rs"] pub mod crc32;
+#[path="settings.rs"] mod settings;
+use settings::{Settings,Text};
+fn main() {
+ for access in 0..=2 {
+  let mut s=Settings::default(); s.access=access;
+  s.pin=Text::new("synthetic-generation-pin").unwrap();
+  s.hostname=Text::new("compat-fixture").unwrap();
+  s.host_count=2; s.hosts[0]=[10,44,0,2]; s.hosts[1]=[10,44,0,3];
+
+  let name=format!("integration9-access{access}.settings");
+  std::fs::write(std::path::Path::new(&std::env::args().nth(1).unwrap()).join(name),s.encode().unwrap()).unwrap();
+ }
+}

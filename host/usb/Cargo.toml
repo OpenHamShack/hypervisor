@@ -1,0 +1,32 @@
+[package]
+name = "bcm2710-usb"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The Pi's USB host: the DWC2 controller, hubs, and the class drivers the
+# hypervisor needs (so far the AX88179 Ethernet adapter on the test host's board 1).
+# Single-owner and polled: one core drives it, with no interrupts and no
+# allocator. Ported from the sibling kernel's kernel/src/usb (same
+# owner); axge.rs keeps its BSD-2-Clause header from FreeBSD's if_axge.
+
+[lib]
+test = true
+
+[dependencies]
+bcm2710 = { path = "../bcm2710" }
+
+[features]
+# Detached Pi 4 DWC2 peripheral skeleton and host-testable EP0 engine.
+# No runtime caller, packet/DMA engine, or stock D3XX compatibility yet.
+dwc2-device = []
+axge-async = []
+# Use the shared AX88179 protocol without the Zero's DWC2/board glue.
+axge-only = []
+
+# Pi 4/400 adapter selector: AX88179 and RTL8152/8152B.
+usb-eth = ["axge-async"]
+
+[[test]]
+name = "usb_device"
+required-features = ["dwc2-device"]

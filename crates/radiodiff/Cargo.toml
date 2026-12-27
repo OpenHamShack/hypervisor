@@ -1,0 +1,28 @@
+[package]
+name = "radiodiff"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The differential harness is a HOST tool: it runs on the build/test hosts
+# or the Pi's Linux side, drives a radio (emulated or, later, real) through
+# a scripted
+# input and diffs the outputs. It is std, unlike the firmware crates it
+# links; linking a no_std model crate into a std binary is fine.
+
+[features]
+# The real-radio adapter is a drop-in planned for ~2 Jan 2027 (CI-V over
+# serial/USB, the Icom LAN protocol, a display frame grabber, the USB codec).
+# Off by default so the whole rig compiles and runs with no hardware: with
+# the feature off, RealRadio::new reports Unavailable and the runner skips it.
+real-radio = []
+
+[dependencies]
+# Default (zero) features: the deterministic IC-9700 component models only
+# (fpga mailbox, receiver_words, model table). No firmware, no QEMU, no I/O
+# profile is pulled in. See emulator.rs for exactly what is driven.
+ic9700 = { path = "../../radios/ic9700" }
+
+[[bin]]
+name = "radiodiff"
+path = "src/main.rs"

@@ -1,0 +1,33 @@
+{
+  "default": "off",
+  "firmware": [
+    {
+      "container_md5": "9150147c1d3c3404fb8db6f665d3c15b",
+      "model": "DEMO-RX",
+      "version": "1.0"
+    }
+  ],
+  "fwmod": 1,
+  "id": "demo-rename",
+  "ops": [
+    {
+      "addr": "0x1028",
+      "expect": "7f",
+      "new": "7e",
+      "note": "flip the demo flag byte",
+      "op": "replace_bytes",
+      "space": "body"
+    },
+    {
+      "at": "0x1100",
+      "bytes": "68656c6c6f",
+      "note": "stamp 'hello' into declared free RAM",
+      "op": "write_into_padding",
+      "region": "ram"
+    }
+  ],
+  "restricted": false,
+  "summary": "A worked example recipe for the DEMO-RX synthetic radio.",
+  "title": "Demo: flip the flag and stamp free RAM",
+  "warnings": []
+}

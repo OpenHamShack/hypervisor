@@ -1,0 +1,22 @@
+[package]
+name = "tx-guard"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[features]
+# TEST ONLY, fw_try --allow-emulated-tx (QEMU only): admit the literal TRANSMIT panel key past
+# panel()'s refusal, for hv's own TX-model captures where there is no RF output to key. Every
+# other transmit-capable name (PTT, MIC_PTT, SEND, TUNER, TUNE, AUTO_TUNE, AFC_AUTO_TUNE, VOX,
+# BK_IN, VOX_BK_IN, CW, KEY, RTTY) and every civ()/cdc_line_state()/usb_playback() refusal stay
+# exactly as before. Off by default; no physical/board1/Pi-4 build ever requests it.
+allow-emulated-tx = []
+# TEST ONLY, fw_try --test-micptt (QEMU only, used with --allow-emulated-tx): additionally admit
+# the literal MIC_PTT panel key past panel()'s refusal, so the DISPLAY IC501 P31 mic-PTT contact
+# (front in-reg10 bit0, MAIN transmit source 0x400) can be asserted to trace stock's mic-PTT read
+# path. There is no RF output to key. Every other transmit-capable name, and every
+# civ()/cdc_line_state()/usb_playback() refusal, stay exactly as before. Off by default; no
+# physical/board1/Pi-4 build ever requests it.
+test-micptt = []

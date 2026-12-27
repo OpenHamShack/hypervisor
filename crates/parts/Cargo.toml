@@ -1,0 +1,21 @@
+[package]
+name = "parts"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+snapshot = ["hv-core/snapshot"]
+# Opt-in hooks only; no vendor data or changed generic DSP in default builds.
+table-rx = []
+
+[lib]
+test = true
+
+[dependencies]
+radio3d = { path = "../radio3d" }
+tx-guard = { path = "../tx-guard" }
+hv-core = { path = "../hv-core" }
+
+[dev-dependencies]
+hv-core = { path = "../hv-core", features = ["testkit"] }

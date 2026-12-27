@@ -1,0 +1,97 @@
+Provenance for the V3D 4.2 code used in host/bcm2711-gfx and host/qpu42. The upstream notice below is reproduced unchanged.
+
+Mesa 3D: the Broadcom V3D (VideoCore VI, "4.2") userspace files (MIT)
+Reference for libs/v3d42 - the control-list packet layouts, the identity
+registers' decoding, the tile sizes, the render list a clear emits and
+the order a job is submitted and waited for - and for the Pi 400
+kernel's V3D 4.2 experiment (kernel/src/gpu42.rs). No Mesa code is
+compiled into this project; the files were read and what they say about the
+hardware was written down in Rust, with the file named at each place.
+
+Read 12 November 2026 from Mesa's public GitLab repository at revision
+9296e2541292063876395e304d16e4cdfbceb4ca (main), each file's licence
+header fetched and checked first. All carry the MIT/X11 licence text
+("Permission is hereby granted, free of charge ... THE SOFTWARE IS
+PROVIDED "AS IS"") with the copyright named below:
+
+https://gitlab.freedesktop.org/mesa/mesa/-/raw/9296e2541292063876395e304d16e4cdfbceb4ca/
+  src/broadcom/cle/v3d_packet.xml           (no header of its own: the
+      packet descriptions Mesa's generator consumes; Mesa's docs/license.rst
+      at the same revision: "Most of the Mesa code is licensed under MIT
+      license"; the generator gen_pack_header.py that reads it is
+      Copyright (C) 2016 Intel Corporation, MIT)
+  src/broadcom/cle/gen_pack_header.py       Copyright (C) 2016 Intel Corporation
+  src/broadcom/cle/v3d_packet_helpers.h     Copyright (C) 2016 Intel Corporation
+  src/broadcom/cle/v3dx_pack.h              Copyright 2015 Intel Corporation
+  src/broadcom/common/v3d_device_info.c     Copyright 2016 Broadcom
+  src/broadcom/common/v3d_device_info.h     Copyright 2016 Broadcom
+  src/broadcom/common/v3d_limits.h          Copyright 2019 Broadcom
+  src/broadcom/common/v3d_macros.h          Copyright 2015 Intel Corporation
+  src/broadcom/common/v3d_tiling.c          Copyright 2014-2017 Broadcom
+  src/broadcom/common/v3d_tiling.h          Copyright 2014 Broadcom
+  src/broadcom/common/v3d_util.c            Copyright 2021 Raspberry Pi Ltd
+  src/broadcom/common/v3d_util.h            Copyright 2021 Raspberry Pi Ltd
+  src/broadcom/simulator/v3d_simulator.c    Copyright 2014-2017 Broadcom
+  src/broadcom/simulator/v3dx_simulator.c   Copyright 2014-2017 Broadcom
+  src/broadcom/qpu/qpu_instr.c              Copyright 2016 Broadcom (fetched, not yet used)
+  src/broadcom/qpu/qpu_instr.h              Copyright 2016 Broadcom (fetched, not yet used)
+  src/broadcom/qpu/qpu_pack.c               Copyright 2016 Broadcom (fetched, not yet used)
+  src/gallium/drivers/v3d/v3d_cl.c          Copyright 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3d_cl.h          Copyright 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3d_context.h     Copyright 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3d_formats.c     Copyright 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3d_job.c         Copyright 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3d_resource.c    Copyright 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3dx_draw.c       Copyright 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3dx_emit.c       Copyright 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3dx_format_table.c  Copyright 2014-2018 Broadcom
+  src/gallium/drivers/v3d/v3dx_rcl.c        Copyright 2017 Broadcom
+  include/drm-uapi/v3d_drm.h                Copyright 2014-2018 Broadcom
+      (the kernel's user interface header, as Mesa carries it)
+
+What was not read: the Linux kernel's drivers/gpu/drm/v3d (GPL-2.0),
+its register header included, and any device tree. Mesa's simulator
+back end names the registers it writes but takes their offsets from
+Broadcom's closed simulator headers (libs/core/v3d/registers/...), which
+are not in Mesa; so no register offset in libs/v3d42 comes from Mesa.
+The offsets it assumes are the VideoCore IV guide's (public, Broadcom
+2014), as libs/v3d42/src/regs.rs explains.
+
+The firmware mailbox tags used to power and clock the block
+(SET_ENABLE_QPU 0x30012, SET_CLOCK_RATE, GET/SET_DOMAIN_STATE 0x30030/
+0x38030) are from tianocore edk2-platforms' RpiMbox.h
+(BSD-2-Clause-Patent; LICENSES/bcm2711-pcie-BSD-2-Clause-Patent.txt).
+
+Hardware facts from a firmware-supplied device tree blob (12 November
+2026, Brian's decision, hardware facts only): raspberrypi/firmware
+boot/bcm2711-rpi-400.dtb at the tools/firmware.lock commit
+6f0881cba8bea8ec24956a5718714730e9936ec5 (sha256 d750046f964db97d...),
+read by the main session, not this branch; no .dts/.dtsi and no Linux
+driver source was opened. What it says, and nothing else, is used:
+- /v3dbus/v3d@7ec04000, compatible "brcm,2711-v3d": reg hub 0x7ec00000
+  (0x4000) and core0 0x7ec04000 (0x4000); /v3dbus ranges child
+  0x7c500000 -> parent 0x0_fc500000 size 0x3300000, so the ARM sees the
+  hub at 0xFEC0_0000 and core 0 at 0xFEC0_4000.
+- power-domains = <&pm 1>; pm is /soc/watchdog@7e100000, compatible
+  "brcm,bcm2711-pm" and "brcm,bcm2835-pm-wdt", reg 0x7e100000 (0x114),
+  0x7e00a000 (0x24) and 0x7ec11000 (0x20).
+- clocks = firmware clock id 5.
+The register sequence that powers the domain and opens the bridge is
+not in the blob and comes from observation of what the firmware
+writes (docs/pi400.md 5i), never from the GPL bcm2835-power driver.
+
+13-14 November 2026 (feature/pi400-v3d-render): Mesa's source was NOT
+opened again (Brian, 13 Nov). Everything libs/v3d42 learned after the
+triangle - QPU signals, conditions, unpacks, TMU and SFU operations, the
+draw and blend packets, the shader record's further fields, the texture
+and sampler records and the TMU's memory layouts - was observed: Mesa
+26.2.6 (built from its MIT release tarball by tools/pi400-capture, run
+only on the bench Pi 400 under Linux) drew GLES scenes of our own while
+V3D_DEBUG=cl,qpu printed its packets and shader words, and tri's ioctl
+hook (tools/pi400-capture/tri/src/dump.rs) recorded every buffer each
+job used. Captured words, bytes and pictures appear in libs/v3d42's tests
+as observations of what the hardware ran. No Linux source was opened
+either: the register offsets and bits used are those already listed in
+LICENSES/v3d42-hardware-facts.txt (BPCA/BPCS/BPOA/BPOS, OUTOMEM, FRDONE,
+FLDONE, the L2T modes); feeding the binner its overflow pool on OUTOMEM
+is our own design, held by a host test (the board never asked for it).

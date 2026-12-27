@@ -1,0 +1,20 @@
+Embedded desktop fonts, fetched 26 November 2026.
+
+Unbounded: The Unbounded Project Authors (https://github.com/googlefonts/unbounded).
+Manrope: The Manrope Project Authors (https://github.com/googlefonts/manrope).
+Both licensed under SIL Open Font License 1.1; see the adjacent complete OFL texts.
+Unmodified static TrueType files served by Google Fonts. No runtime downloads.
+The original egui fonts remain as fallback for missing glyphs and monospace.
+
+Source request:
+https://fonts.googleapis.com/css2?family=Unbounded:wght@700&family=Manrope:wght@400;600;800
+
+SHA-256 and source URLs:
+ed335894f8d954263675f7e457bf657374d8b7be629be4dc43aef97c309ad3ae  Manrope-400.ttf
+  https://fonts.gstatic.com/s/manrope/v23/xn7_YHE41ni1AdIRqAuZuw1Bx9mbZk79FO_F.ttf
+68ed4be49ec7d32f07b42f9232dc01ca1df7a77be1d9b0731aac74db58235f34  Manrope-600.ttf
+  https://fonts.gstatic.com/s/manrope/v23/xn7_YHE41ni1AdIRqAuZuw1Bx9mbZk4jE-_F.ttf
+a8291b05b2732801abdbbb6d06866c57431c3b990638462423e692151b5e0895  Manrope-800.ttf
+  https://fonts.gstatic.com/s/manrope/v23/xn7_YHE41ni1AdIRqAuZuw1Bx9mbZk59E-_F.ttf
+0587b7ea8407976e5feda03dcba410dde297fa203ae115eb1098d64186efef5c  Unbounded-700.ttf
+  https://fonts.gstatic.com/s/unbounded/v12/Yq6F-LOTXCb04q32xlpat-6uR42XTqtG6__2040.ttf

@@ -1,0 +1,20 @@
+[package]
+name = "genet"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The Pi 400's wired Ethernet (BCM2711 GENET v5 and its PHY), ported from
+# the sibling kernel's bsp/pi400 genet.rs. No dependencies, so its tests run on
+# the build host against a model of the MAC (tests/support/genet_model.rs);
+# bcm2710-net drives it on core 3 with the `pi400` host.
+
+[lib]
+test = true
+
+[dependencies]
+
+[features]
+diagnostics = []
+# The Pi 4: plain RGMII (MAC ID mode off) by default; see BOARD_DELAY.
+pi4 = []

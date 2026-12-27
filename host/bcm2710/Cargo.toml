@@ -1,0 +1,15 @@
+[package]
+name = "bcm2710"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+test = true
+
+[dependencies]
+hv-core = { path = "../../crates/hv-core" }
+hostfb = { path = "../fb" }
+
+[features]
+qemu = []

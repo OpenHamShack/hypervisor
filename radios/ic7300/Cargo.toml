@@ -1,0 +1,47 @@
+[package]
+name = "ic7300"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# Embed the 3D radio-model asset (radios/ic7300/asset/). OFF by default so a
+# public build compiles without the asset directory, which is excluded from
+# the release tarball. When off, model::ASSET is an empty slice.
+model3d = []
+snapshot = ["hv-core/snapshot", "rza1/snapshot", "parts/snapshot"]
+# EMULATOR/TEST ONLY: a narrow CI-V ingress (Board::trace_civ) that injects a
+# complete frame straight onto the REMOTE jack's receive FIFO, bypassing the
+# host-edge allowlist (tx_guard::CivStream) that civ_feed routes through.
+# Mirrors IC-9700's `tx-trace`/`trace_civ`. The shared civ_feed policy is
+# unchanged and this is additive (one extra method + FFI symbol, no behaviour
+# change to any other path), so a normal/Pi/hv image never carries keying it
+# would not otherwise have. Used by the desktop keyed TX-trace campaign only
+# (tools/ic7300_civ_native.py TxTraceDriver), which has no real transport the
+# guard protects. Off by default.
+tx-trace = []
+# A debug tap on SSIF0 RX L (DX_REC L, the received audio before AF
+# gain): a copy of the exact words the CPU reads, for a decoder outside
+# the guest (tools/ft8_capture.py, notes/ft8.md). Off by default: it is
+# one `Option` field and a push on an already-computed sample, but it
+# stays its own feature so a normal image never carries the branch.
+ft8tap = []
+
+[dependencies]
+tx-guard = { path = "../../crates/tx-guard" }
+hv-core = { path = "../../crates/hv-core", features = ["firmware-identity"] }
+parts = { path = "../../crates/parts" }
+rza1 = { path = "../../crates/rza1" }
+# The control table's types (src/model.rs).
+radio3d = { path = "../../crates/radio3d" }
+# The demo pointer script's steps (src/demo.rs).
+input = { path = "../../crates/input" }
+
+[dev-dependencies]
+c674x = { path = "../../crates/c674x" }
+hv-core = { path = "../../crates/hv-core", features = ["testkit"] }
+
+# Host-only C ABI for the Unicorn CPU harness; never linked into hv.
+[[example]]
+name = "firmware_host"
+crate-type = ["cdylib"]

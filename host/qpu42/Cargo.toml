@@ -1,0 +1,12 @@
+[package]
+name = "qpu42"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The V3D 4.2 QPU's instruction word and the renderer's shaders for it:
+# the sibling kernel's libs/v3d42 qpu.rs and shaders.rs, copied unchanged. Used
+# at build time only (host/bcm2711-gfx's build.rs), as host/qpu is for
+# the Zero: the renderer carries the assembled words and no assembler.
+[lib]
+test = true

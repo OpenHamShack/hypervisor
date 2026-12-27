@@ -1,0 +1,70 @@
+{
+  "assets": {
+    "boot_logo": {
+      "evidence": "synthetic demo",
+      "location": "n/a (synthetic demo)",
+      "placement": "factory"
+    },
+    "code": {
+      "evidence": "synthetic demo",
+      "location": "n/a (synthetic demo)",
+      "placement": "factory"
+    },
+    "coverage_tables": {
+      "evidence": "synthetic demo",
+      "location": "n/a (synthetic demo)",
+      "placement": "factory"
+    },
+    "fonts": {
+      "evidence": "synthetic demo",
+      "location": "n/a (synthetic demo)",
+      "placement": "factory"
+    },
+    "label_text": {
+      "evidence": "synthetic demo",
+      "location": "n/a (synthetic demo)",
+      "placement": "factory"
+    },
+    "menu_tiles": {
+      "evidence": "synthetic demo",
+      "location": "n/a (synthetic demo)",
+      "placement": "factory"
+    }
+  },
+  "codec": "demo-v1",
+  "facts": {},
+  "features": {},
+  "firmware": {
+    "container_md5": "9150147c1d3c3404fb8db6f665d3c15b",
+    "model": "DEMO-RX",
+    "version": "1.0"
+  },
+  "fwmod_table": 1,
+  "regions": [
+    {
+      "end": "0x1050",
+      "evidence": "synthetic demo",
+      "id": "scratch",
+      "kind": "padding",
+      "space": "body",
+      "start": "0x1040"
+    },
+    {
+      "end": "0x1120",
+      "evidence": "synthetic demo",
+      "id": "ram",
+      "kind": "free-ram",
+      "space": "body",
+      "start": "0x1100"
+    }
+  ],
+  "unavailable": {
+    "fonts": "the demo radio has no font assets",
+    "gc-tx": "the demo radio cannot transmit",
+    "labels": "the demo radio has no label assets",
+    "loader": "the demo radio has no loader",
+    "logo": "the demo radio has no boot logo asset",
+    "menu-tiles": "the demo radio has no menu tiles",
+    "region": "the demo radio has no coverage table"
+  }
+}

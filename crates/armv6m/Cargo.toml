@@ -1,0 +1,15 @@
+[package]
+name = "armv6m"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+snapshot = ["dep:hv-core", "hv-core/snapshot"]
+
+[dependencies]
+hv-core = { path = "../hv-core", optional = true }
+
+[[example]]
+name = "armv6m_host"
+crate-type = ["cdylib"]

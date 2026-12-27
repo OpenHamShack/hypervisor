@@ -1,0 +1,11 @@
+[package]
+name = "qpu"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The VideoCore IV QPU assembler, from the sibling kernel (at
+# bf589f39e, same owner). no_std with alloc, as there; here it runs only
+# on the build host, from bcm2710-gfx's build script, so the shaders are
+# assembled at build time and the renderer core needs no heap.
+[dependencies]
