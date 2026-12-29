@@ -7,15 +7,22 @@ struct Board {
     next: u64,
     ticks: Vec<u64>,
     fault: Option<String>,
+    /// The interrupt line rises at this guest time (never if None).
+    irq_at: Option<u64>,
+    now: u64,
+    /// A software-standby wake flag (`Machine::standby_wake`) instead.
+    standby_flag: bool,
 }
 impl Machine for Board {
     fn read(&mut self, _: u64, _: u32, _: u8) -> u32 { 0 }
     fn write(&mut self, _: u64, _: u32, _: u8, _: u32) {}
     fn tick(&mut self, now: u64) {
         self.ticks.push(now);
-        self.next = u64::MAX;
+        self.now = now;
+        self.next = match self.irq_at { Some(t) if t > now => t, _ => u64::MAX };
     }
-    fn irq_line(&self) -> bool { false }
+    fn irq_line(&self) -> bool { !self.standby_flag && self.irq_at.is_some_and(|t| self.now >= t) }
+    fn standby_wake(&self) -> bool { self.standby_flag && self.irq_at.is_some_and(|t| self.now >= t) }
     fn next_event_ns(&self) -> u64 { self.next }
     fn fault(&self) -> Option<String> { self.fault.clone() }
 }
@@ -26,9 +33,12 @@ struct Script {
     pc: u32,
     ns_per_run: u64,
     taken: Vec<(u32, u32, u32)>,
+    /// Guest time at each run.
+    runs: Vec<u64>,
 }
 impl Engine for Script {
     fn run(&mut self, clock: &mut Clock, _: &mut dyn Machine) -> Result<Exit, String> {
+        self.runs.push(clock.ns);
         clock.ns += self.ns_per_run;
         Ok(if self.exits.is_empty() { Exit::Slice } else { self.exits.remove(0) })
     }
@@ -42,7 +52,7 @@ impl Engine for Script {
 }
 
 fn script(exits: Vec<Exit>, pc: u32) -> Script {
-    Script { exits, pc, ns_per_run: 1_000, taken: Vec::new() }
+    Script { exits, pc, ns_per_run: 1_000, taken: Vec::new(), runs: Vec::new() }
 }
 
 #[test]
@@ -79,6 +89,45 @@ fn wait_never_skips_more_than_the_idle_step() {
     let mut r = Runner::new(32);
     r.step(&mut e, &mut b, 1_000).unwrap();
     assert_eq!(r.clock.ns, 1_000 + 100_000);
+}
+
+#[test]
+fn a_wait_sleeps_across_slices_until_the_interrupt_line_rises() {
+    // Software standby: nothing due, then POWER's interrupt far later. The
+    // CPU must not run again in between (one run before the WFI, one after).
+    let mut e = script(vec![Exit::Wait { pc: 0x2000_4000 }], 0x2000_4004);
+    let mut b = Board { next: 5_000_000, irq_at: Some(5_000_000), ..Board::default() };
+    let mut r = Runner::new(32);
+    for _ in 0..10 {
+        r.step(&mut e, &mut b, 1_000_000).unwrap();
+    }
+    assert_eq!(e.runs[0], 0, "the run that ended in WFI");
+    assert!(e.runs[1] >= 5_000_000, "the next run is the woken CPU's: {:?}", &e.runs[..2]);
+    assert!(r.clock.ns >= 10_000_000);
+}
+
+#[test]
+fn a_standby_wake_flag_ends_a_wait_the_interrupt_controller_does_not() {
+    let mut e = script(vec![Exit::Wait { pc: 0x2000_4000 }], 0x2000_4004);
+    let mut b = Board { next: 3_000_000, irq_at: Some(3_000_000), standby_flag: true, ..Board::default() };
+    let mut r = Runner::new(32);
+    r.step(&mut e, &mut b, 10_000_000).unwrap();
+    assert!(e.runs.len() > 1 && e.runs[1] >= 3_000_000, "woken at the flag: {:?}", e.runs);
+}
+
+#[test]
+fn a_cooperative_wait_stays_parked_without_running_the_cpu() {
+    let mut e = script(vec![Exit::Wait { pc: 0x4000 }], 0x4004);
+    e.ns_per_run = 1_000;
+    let mut b = Board { next: u64::MAX, ..Board::default() };
+    let mut r = Runner::new(32);
+    assert!(r.step_cooperative(&mut e, &mut b, 4_000).unwrap().1);
+    assert!(r.step_cooperative(&mut e, &mut b, 4_000).unwrap().1, "still waiting");
+    assert_eq!(e.runs.len(), 1, "the engine did not run");
+    b.irq_at = Some(0);
+    let (_, waiting) = r.step_cooperative(&mut e, &mut b, 4_000).unwrap();
+    assert!(!waiting, "the line woke it and it ran the slice");
+    assert!(e.runs.len() > 1);
 }
 
 #[test]

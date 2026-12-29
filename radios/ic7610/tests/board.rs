@@ -1,6 +1,27 @@
 use hv_core::mmio::{Ctx, GuestMem};
 use ic7610::board::*;
 
+/// The Pi image's RF serial flash rides in AUXF slot 1 past the DISPLAY's
+/// resources, and the FPGA answers Main with the record it opens with.
+/// Synthetic flash; a slot without one leaves the digits erased.
+#[test]
+fn the_rf_fpga_answers_with_the_record_in_its_flash() {
+    std::thread::Builder::new().stack_size(32 << 20).spawn(|| {
+        let answer = |b: &mut Board| {
+            for byte in 0xe000_0000u32.reverse_bits().to_le_bytes() { b.parts.rf_version.transmit(byte); }
+            (0..3).map(|_| { b.parts.rf_version.pin(2, 8, true); b.parts.rf_version.pin(2, 8, false).unwrap() })
+                .last().map(|w| u32::from_le_bytes(w).reverse_bits()).unwrap()
+        };
+        let mut slot = vec![0xff; RF_FLASH_IN_AUX1];
+        slot.extend_from_slice(b"4561234\xff");
+        let slot: &'static [u8] = Box::leak(slot.into_boxed_slice());
+        let mut b = Board::new(&[], 0, &[&[], slot]);
+        assert_eq!(answer(&mut b), 0xf034_3536);
+        let mut b = Board::new(&[], 0, &[&[], &slot[..RF_FLASH_IN_AUX1]]);
+        assert_eq!(answer(&mut b), 0xf0ff_ffff);
+    }).unwrap().join().unwrap();
+}
+
 struct Ram(Vec<u8>);
 impl GuestMem for Ram {
     fn read(&mut self, a: u32, b: &mut [u8]) -> Result<(), ()> {
@@ -97,6 +118,39 @@ fn sub_rf_word_arrives_on_scif0_before_the_native_read_deadline() {
     }).unwrap().join().unwrap();
 }
 
+/// Main's RSPI3 reaches the RF FPGA's scope port through the SoC's own
+/// RSPI, for the receiver P5_4 names: the set-up and a range write as
+/// Main 1.45 makes them (0x200a862c, 0x200a8944), by programmed I/O.
+#[test]
+fn rspi3_range_writes_reach_the_receiver_p5_4_selects() {
+    std::thread::Builder::new().stack_size(32 << 20).spawn(|| {
+        let mut b = Board::new(&[], 0, &[]);
+        let mut ram = Ram(vec![0; 1 << 20]);
+        let rspi3 = 0xe800_e000;
+        let mut now = 0;
+        let mut put = |b: &mut Board, ram: &mut Ram, addr: u32, size: u8, v: u32| {
+            now += 20_000;
+            b.write(&Ctx { now_ns: now }, addr, size, v, ram);
+            b.run_due(&Ctx { now_ns: now }, ram);
+        };
+        for (off, v) in [(0, 0), (0, 8), (0xa, 1), (0xb, 0x20)] { put(&mut b, &mut ram, rspi3 + off, 1, v); }
+        put(&mut b, &mut ram, rspi3 + 0x10, 2, 0xe78c);
+        for (off, v) in [(0x20, 0xf0), (0x20, 0x30), (0, 8)] { put(&mut b, &mut ram, rspi3 + off, 1, v); }
+        // P5_4 an output, as Main makes it; an input reads released (high).
+        put(&mut b, &mut ram, 0xfcfe_3314, 2, 0xffef);
+        for (rx, generation) in [(1u32, 0x40), (0, 0x20)] {
+            put(&mut b, &mut ram, 0xfcfe_3114, 4, 0x0010_0000 | rx << 4);
+            put(&mut b, &mut ram, rspi3, 1, 0x48);
+            for v in [0, 0, 0, 0x05, 0xdc, 0x01, 0xf4, generation] { put(&mut b, &mut ram, rspi3 + 4, 1, v); }
+            put(&mut b, &mut ram, rspi3, 1, 8);
+        }
+        assert_eq!(b.parts.rf_scope.control(1), [0, 0, 0x05, 0xdc, 0x01, 0xf4, 0x40, 0]);
+        assert_eq!(b.parts.rf_scope.control(0)[6], 0x20);
+        assert!(b.parts.rf_scope.running(0) && b.parts.rf_scope.running(1));
+        assert_eq!(b.parts.rf_scope.writes, 2);
+    }).unwrap().join().unwrap();
+}
+
 #[test]
 fn firmware_visible_peer_handshakes() {
     std::thread::Builder::new()
@@ -120,38 +174,7 @@ fn firmware_visible_peer_handshakes() {
             assert_eq!(b.read(&ctx, CS1_BASE + 0x82, 2, &mut ram).unwrap().0, 0);
             b.write(&ctx, CS1_BASE + 0xa, 2, 0x1234, &mut ram);
             assert_eq!(b.read(&ctx, CS1_BASE + 0x82, 2, &mut ram).unwrap().0, 1);
-            // Enable FIFO-completion IRQ in both distributor and CPU interface.
-            b.soc.gic.dist_write(0, 4, 1);
-            b.soc.gic.cpu_write(0, 4, 1);
-            b.soc.gic.cpu_write(4, 4, 0xff);
-            b.soc
-                .gic
-                .dist_write(0x100 + (CMD_IRQ / 32) * 4, 4, 1 << (CMD_IRQ % 32));
-            b.write(&ctx, CMD_BASE, 1, 0x48, &mut ram);
-            b.run_due(
-                &Ctx {
-                    now_ns: CMD_DELAY_NS - 1,
-                },
-                &mut ram,
-            );
-            assert!(!b.irq_line());
-            b.run_due(
-                &Ctx {
-                    now_ns: CMD_DELAY_NS,
-                },
-                &mut ram,
-            );
-            assert!(
-                b.irq_line(),
-                "completion must remain high until acknowledged"
-            );
-            assert_eq!(b.soc.gic.cpu_read(0xc, 4), CMD_IRQ);
-            let ctx = Ctx {
-                now_ns: CMD_DELAY_NS,
-            };
-            b.write(&ctx, CMD_BASE, 1, 8, &mut ram);
-            b.soc.gic.cpu_write(0x10, 4, CMD_IRQ);
-            assert!(!b.irq_line());
+            let ctx = Ctx { now_ns: 0 };
             // Font zeroing must not recreate the banner's infinite wrap.
             b.write(&ctx, FONT_BASE, 4, 0, &mut ram);
             assert_eq!(b.read(&ctx, FONT_BASE, 4, &mut ram).unwrap().0, 0x000a000a);
@@ -184,7 +207,7 @@ fn firmware_visible_peer_handshakes() {
             b.apply_lines(&ctx, &mut ram);
             assert_eq!(b.read(&ctx, 0xfcfe3204, 2, &mut ram).unwrap().0 & 0x40, 0);
             use hv_core::mmio::Device;
-            assert_eq!(b.soc.dev.extirq.read(&ctx, 4, 1) & 0x60, 0x20, "POWER wakes IRQ5, not IRQ6");
+            assert_eq!(b.soc.dev.extirq.read(&ctx, 4, 1) & 0x60, 0x40, "POWER is IRQ6; IRQ5 is PDV");
             assert!(!b.panel().transmitting());
         })
         .unwrap()
@@ -434,5 +457,136 @@ fn rf_replacement_before_the_next_tick_keeps_status_alive() {
         board.rf_disconnect();
         board.rf_tick(&Ctx { now_ns: 3_000_000_000 }, &mut mem, true);
         assert!(take(&mut board).is_empty(), "off must not reopen the source");
+    }).unwrap().join().unwrap();
+}
+
+/// Main posts a command to SUB by writing the command word and then the
+/// flag byte after it; the mailbox FPGA raises RZD_IRQI (SUB's IRQ2) with
+/// that flag, which is how a SUB asleep in its power-off wakes for the
+/// next power-on. Synthetic: no firmware, only the registers SUB itself
+/// programs before it sleeps (IRQ2 on a rising edge, enabled in the GIC).
+#[test]
+fn a_posted_command_raises_subs_wake_line_once_per_command() {
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(|| {
+            struct Memory {
+                ram: Ram,
+                cs2: Vec<u8>,
+            }
+            impl GuestMem for Memory {
+                fn read(&mut self, a: u32, b: &mut [u8]) -> Result<(), ()> {
+                    match a.checked_sub(CS2_BASE).filter(|o| (*o as usize) < CS2_SIZE) {
+                        Some(off) => Ok(b.copy_from_slice(&self.cs2[off as usize..][..b.len()])),
+                        None => self.ram.read(a, b),
+                    }
+                }
+                fn write(&mut self, a: u32, b: &[u8]) -> Result<(), ()> {
+                    match a.checked_sub(CS2_BASE).filter(|o| (*o as usize) < CS2_SIZE) {
+                        Some(off) => Ok(self.cs2[off as usize..][..b.len()].copy_from_slice(b)),
+                        None => self.ram.write(a, b),
+                    }
+                }
+            }
+            const ICR1: u32 = 0xfcfe_f802;
+            const IRQRR: u32 = 0xfcfe_f804;
+            let mut mem = Memory { ram: Ram(vec![0; 10 << 20]), cs2: vec![0; CS2_SIZE] };
+            let mut sub = Board::new_display();
+            let at = |ns| Ctx { now_ns: ns };
+            let pending = |sub: &mut Board, mem: &mut Memory, ns| {
+                sub.read(&at(ns), IRQRR, 1, mem).unwrap().0 & 4 != 0
+            };
+            sub.soc.gic.dist_write(0, 4, 1);
+            sub.soc.gic.cpu_write(0, 4, 1);
+            sub.soc.gic.cpu_write(4, 4, 0xff);
+            sub.soc.gic.dist_write(0x100 + 4, 4, 1 << (34 - 32));
+            sub.write(&at(0), ICR1, 2, 0b10 << 4, &mut mem);
+            sub.write(&at(0), IRQRR, 1, 0, &mut mem);
+            sub.run_due(&at(1_000), &mut mem);
+            assert!(!pending(&mut sub, &mut mem, 1_000), "nothing posted");
+            assert!(!sub.irq_line());
+
+            // Main's half of a post: the command word, then the flag.
+            mem.cs2[0x4a] = 5;
+            mem.cs2[0x4b] = 1;
+            sub.run_due(&at(2_000), &mut mem);
+            assert!(pending(&mut sub, &mut mem, 2_000));
+            assert!(sub.irq_line());
+            assert_eq!(sub.soc.gic.cpu_read(0xc, 4), 34);
+
+            // SUB's handler clears the flag in IRQRR; the line stays high
+            // until SUB takes the command, but an edge fires only once.
+            sub.write(&at(3_000), IRQRR, 1, !4, &mut mem);
+            sub.soc.gic.cpu_write(0x10, 4, 34);
+            sub.run_due(&at(4_000), &mut mem);
+            assert!(!pending(&mut sub, &mut mem, 4_000));
+            assert!(!sub.irq_line());
+
+            // SUB takes the command; Main's next post, seen after the board
+            // has seen the flag clear, is a new edge.
+            sub.write(&at(5_000), CS2_BASE + 0x4b, 1, 0, &mut mem);
+            sub.run_due(&at(5_500), &mut mem);
+            assert!(!pending(&mut sub, &mut mem, 5_500));
+            mem.cs2[0x4b] = 1;
+            sub.run_due(&at(6_000), &mut mem);
+            assert!(pending(&mut sub, &mut mem, 6_000));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Main 1.45 sends a CI-V reply only once P4_11, the [REMOTE] jack's
+/// busy sense, reads idle (high); left low, the send path backs off for
+/// ever and the radio never answered (see CRXD_SENSE). Traffic on the
+/// wire must not leave it low either.
+#[test]
+fn remote_busy_sense_reads_idle() {
+    std::thread::Builder::new().stack_size(32 << 20).spawn(|| {
+        let mut b = Board::new(&[], 0, &[]);
+        let mut ram = Ram(vec![0; 10 << 20]);
+        let ppr4 = rza1::map::GPIO_BASE + 0x200 + 4 * 4;
+        let sense = |b: &mut Board, ram: &mut Ram, ns| {
+            b.read(&Ctx { now_ns: ns }, ppr4, 2, ram).unwrap().0 & (1 << 11) != 0
+        };
+        assert!(sense(&mut b, &mut ram, 0), "idle bus reads busy at power-on");
+        // Main's SCIF3 set-up: 8N1, receiver on; then a frame on the wire.
+        for (off, size, value) in [(0, 2, 0), (4, 1, 7), (8, 2, 0x10)] {
+            b.write(&Ctx { now_ns: 0 }, CIV_BASE + off, size, value, &mut ram);
+        }
+        assert_eq!(b.civ_feed(&[0xfe, 0xfe, 0x98, 0xe0, 0x03, 0xfd]), 6);
+        let mut ns = 1_000_000;
+        while ns < 20_000_000 {
+            b.run_due(&Ctx { now_ns: ns }, &mut ram);
+            ns += 20_000;
+        }
+        assert!(sense(&mut b, &mut ram, ns), "busy after a frame");
+    }).unwrap().join().unwrap();
+}
+
+/// The Board passes every well-formed CI-V frame to Main's UART and lets
+/// the firmware pick those for its address. It used to read the address
+/// from where 1.45 keeps it, so in other releases (1.30) every frame was
+/// dropped before the firmware saw it. Main's RAM here is all zero, as no
+/// release's address would be, and a frame for a changed address arrives
+/// too.
+#[test]
+fn civ_frames_reach_main_whatever_its_ram_holds() {
+    std::thread::Builder::new().stack_size(32 << 20).spawn(|| {
+        let mut b = Board::new(&[], 0, &[]);
+        let mut ram = Ram(vec![0; 10 << 20]);
+        for (off, size, value) in [(0, 2, 0), (4, 1, 7), (8, 2, 0x10)] {
+            b.write(&Ctx { now_ns: 0 }, CIV_BASE + off, size, value, &mut ram);
+        }
+        let frames = [[0xfe, 0xfe, 0x98, 0xe0, 0x03, 0xfd], [0xfe, 0xfe, 0x42, 0xe0, 0x03, 0xfd]];
+        for frame in &frames {
+            assert_eq!(b.civ_feed(frame), 6);
+        }
+        let mut ns = 1_000_000;
+        while ns < 40_000_000 {
+            b.run_due(&Ctx { now_ns: ns }, &mut ram);
+            ns += 20_000;
+        }
+        assert_eq!(b.stats.civ_to_cpu, 12);
     }).unwrap().join().unwrap();
 }

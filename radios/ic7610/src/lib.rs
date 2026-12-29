@@ -13,7 +13,10 @@ pub mod serial;
 mod companion;
 pub mod frontpanel;
 mod rf_version;
+pub mod rf_scope;
 pub mod fpctl;
+#[cfg(feature = "ethernet")]
+pub mod lan;
 pub mod model;
 
 pub const NAME: &str = "IC-7610";
@@ -64,3 +67,15 @@ pub mod gate_trace;
 
 #[cfg(feature = "pchost")]
 pub mod pchost;
+#[cfg(feature = "pchost")]
+pub mod rx210;
+#[cfg(feature = "pchost")]
+mod rx210_mtu;
+#[cfg(feature = "pchost")]
+pub mod rx210_fcu;
+#[cfg(feature = "pchost")]
+pub mod frontcpu;
+#[cfg(feature = "pchost")]
+pub mod uc6528;
+#[cfg(feature = "pchost")]
+pub mod lzss;

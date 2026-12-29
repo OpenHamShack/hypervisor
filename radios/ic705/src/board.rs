@@ -301,6 +301,35 @@ impl Board {
         Ok(())
     }
 
+    /// The unit identities one release's main program checks at power-up,
+    /// for a host that runs any official update (the PC emulator, which
+    /// takes them from the update's own header): `sub` the sub CPU's
+    /// firmware ("1.20-E00"; empty in Japanese updates, which carry no sub
+    /// CPU image, and then `region` alone, from the main program's own
+    /// "4.52-J00"), `dv` the DV DSP's, `if_dsp` the IF DSP's three
+    /// identity records. Every release compares them with the ones it was
+    /// built with and puts up "... firmware is wrong version" over the
+    /// operate screen when they differ, so these models default to
+    /// 705E140's and an older release must name its own. Identities only:
+    /// the models behave as before. Call it before the guest runs.
+    pub fn set_release_units(&mut self, sub: &str, region: Option<u8>, dv: &str, if_dsp: [&str; 3]) {
+        if sub.is_empty() {
+            if let Some(r) = region {
+                self.parts.sub.set_region(r);
+            }
+        } else {
+            self.parts.sub.set_version(sub);
+        }
+        self.parts.dv.set_version(dv);
+        self.parts.ifdsp.set_versions(if_dsp);
+    }
+
+    /// The WLAN module's firmware, PHY and NWP versions the release's main
+    /// program expects (icomfw finds them in it; the header has none).
+    pub fn set_wlan_versions(&mut self, versions: [u8; 12]) {
+        self.parts.wlan.set_versions(versions);
+    }
+
     /// `eeprom_image`: the settings EEPROMs (256 KiB, or empty for blank);
     /// `unix_time`: the wall-clock time at guest time 0, for the RTC;
     /// `aux`: the payload's other flashes by AUXF id (id 0 the RSPI4
@@ -495,7 +524,7 @@ impl Board {
         let sub = (scif[SUB_SCIF].receive_only() && scif[SUB_SCIF].rx_backlog() == 0 && p.sub.can_report()).then(|| p.sub.next_event_ns());
         // SCACK's acknowledge does not wait for room on the wire.
         let scack = p.sub.ack_event_ns();
-        let gps = p.gnss.next_event_ns(scif[GPS_SCIF].rx_backlog() < 32);
+        let gps = p.gnss.next_event_ns(scif[GPS_SCIF].rx_backlog() == 0);
         [
             self.soc.next_event_ns(),
             sub,
@@ -862,9 +891,22 @@ impl Board {
             p.gnss.cpu_byte(now, b);
         }
         p.gnss.step(now, p.rtc.a.unix_time(now));
+        // One byte in flight, as on SCIF4 below and for the same reason:
+        // the firmware's receive interrupt drains the FIFO and keeps only
+        // the last byte (705E141, read structurally from its SCIF2
+        // handler), trusting the UART's byte time (a few hundred us here)
+        // to keep it ahead. Its guest CPU is slower than the real A9 (13x
+        // on the 32 ns clock), so a reply topped up 32 bytes at a time
+        // sometimes found the handler a byte late: nearly every reply
+        // reached its ring a byte short, and the GPS set-up re-sent each
+        // command every 5 s until one got through (ABPT took 16 tries, 75
+        // s, on a first boot; the set-up now takes 0.6 s). Its parser
+        // rescanning that ring of broken replies on every tick kept the
+        // CPU saturated, and while it did the front keys reached the
+        // firmware's key state but went unanswered for seconds at a time.
         let mut gps_pushed = false;
-        while s.rx_backlog() < 32 {
-            let Some(b) = p.gnss.take(now) else { break };
+        if s.rx_backlog() == 0
+            && let Some(b) = p.gnss.take(now) {
             s.rx_push(now, b);
             gps_pushed = true;
         }
@@ -1001,7 +1043,15 @@ mod tests {
     }
 
     /// A bit-banging I2C master on P1_0 (SCL) and P1_1 (SDA), driving two
-    /// boards through `both`: PSR1 for the levels, PPR1 for SDA.
+    /// boards through `both`: PSR1 for SCL, PMSR1 for SDA, PPR1 to read it.
+    ///
+    /// SDA is an open drain: its latch stays low and the master lets go by
+    /// making the pin an input (rza1::gpio: "firmware that bit-bangs a bus
+    /// that way switches PM"). This master once drove SDA high as an output
+    /// and read the EEPROM's ACK through it, which worked only while PPR
+    /// read every pin from the board; since PPR reads a driven output's
+    /// latch, as silicon does (a real IC-9700's PPR5, 10 Dec 2026), that
+    /// read its own 1 back and saw every ACK as a NACK.
     struct Master<'a> {
         slow: &'a mut Rig,
         fast: &'a mut Rig,
@@ -1016,7 +1066,8 @@ mod tests {
         }
         /// Drive SCL and SDA; SDA as read back.
         fn lines(&mut self, scl: bool, sda: bool) -> u32 {
-            self.io(true, map::GPIO_BASE + 0x100 + 4, 0x3_0000 | (sda as u32) << 1 | scl as u32);
+            self.io(true, map::GPIO_BASE + 0x100 + 4, 0x3_0000 | scl as u32);
+            self.io(true, map::GPIO_BASE + 0x800 + 4, 0x2_0000 | (sda as u32) << 1);
             (self.io(false, PPR + 4, 0) >> 1) & 1
         }
         fn start(&mut self) {
@@ -1089,8 +1140,8 @@ mod tests {
         assert!(short > 50_000, "the short path took {short}");
 
         // Then a whole EEPROM read, as a bit-banging master does it, on
-        // both: P1_0/P1_1 outputs and released, PSR1 for the levels, PPR1
-        // for SDA. It must read the image's first bytes on both.
+        // both (see Master): P1_0 an output, P1_1 switched by PM, PPR1 for
+        // SDA. It must read the image's first bytes on both.
         let mut m = Master { slow: &mut slow, fast: &mut fast };
         m.io(true, map::GPIO_BASE + 0x300 + 4, 0xfffc);
         m.lines(true, true);
@@ -1472,24 +1523,33 @@ mod tests {
 
         // Device get, general version: sync and header, then the
         // descriptor.
-        r.wlan_xfer(&[0x21, 0x43, 0x34, 0x12, 0x66, 0x84, 8, 0]);
-        r.wlan_xfer(&[0, 0, 1, 0, 12, 0, 20, 0]);
-        assert!(!r.wlan_pending());
-        r.run(r.t + 1_000_000);
-        assert!(r.wlan_pending(), "the response's edge");
-        r.wlan_xfer(&[0x65, 0x87, 0x78, 0x56]);
-        assert_eq!(r.wlan_xfer(&[0xff; 8]), [0xba, 0xdc, 0xcd, 0xab, 0x66, 0x04, 36, 0]);
-        r.wlan_xfer(&[0xff; 8]);
-        let mut v = Vec::new();
-        for _ in 0..3 {
-            v.extend(r.wlan_xfer(&[0xff; 8]));
-        }
-        v.extend(r.wlan_xfer(&[0xff; 4]));
+        let ask_version = |r: &mut Rig| {
+            r.wlan_xfer(&[0x21, 0x43, 0x34, 0x12, 0x66, 0x84, 8, 0]);
+            r.wlan_xfer(&[0, 0, 1, 0, 12, 0, 20, 0]);
+            assert!(!r.wlan_pending());
+            r.run(r.t + 1_000_000);
+            assert!(r.wlan_pending(), "the response's edge");
+            r.wlan_xfer(&[0x65, 0x87, 0x78, 0x56]);
+            assert_eq!(r.wlan_xfer(&[0xff; 8]), [0xba, 0xdc, 0xcd, 0xab, 0x66, 0x04, 36, 0]);
+            r.wlan_xfer(&[0xff; 8]);
+            let mut v = Vec::new();
+            for _ in 0..3 {
+                v.extend(r.wlan_xfer(&[0xff; 8]));
+            }
+            v.extend(r.wlan_xfer(&[0xff; 4]));
+            r.wlan_unpend();
+            v
+        };
+        let v = ask_version(&mut r);
         assert_eq!(&v[6..8], [20, 0], "ConfigLen");
         assert_eq!(&v[12..24], [2, 0, 0, 0, 2, 2, 0, 7, 3, 17, 0, 4]);
         assert_eq!(r.b.parts.wlan.stats.version_reads, 1);
         // Answered and read: the board asks for no more WLAN time.
         assert_eq!(r.b.parts.wlan.next_event_ns(), None);
+        // An older release's versions, once the board is told them.
+        let older = [2, 0, 0, 0, 2, 2, 0, 1, 3, 9, 8, 7];
+        r.b.set_wlan_versions(older);
+        assert_eq!(&ask_version(&mut r)[12..24], older);
     }
 
     #[test]
@@ -1556,6 +1616,32 @@ mod tests {
         assert_eq!(r.gps_command("GSTP"), "[GSTP] Done\r\n");
         assert_eq!(r.gps_command("BUP"), "[BUP] Done\r\n");
         assert_eq!(r.gps_until(r.t + 2_000_000_000), "");
+    }
+
+    /// The firmware's SCIF2 handler drains the FIFO and keeps only the
+    /// last byte. Coming late, several byte times after the last, it must
+    /// still find one byte waiting, never two: so the reply arrives whole
+    /// and a set-up command is acknowledged the first time it is sent.
+    #[test]
+    fn a_late_gps_reader_that_keeps_the_last_byte_loses_none() {
+        let mut r = Rig::new();
+        r.w(SCIF2 + 4, 1, 207);
+        r.w(SCIF2 + 8, 2, 0x70); // TE, RE, RIE.
+        let byte = r.b.soc.dev.scif[GPS_SCIF].byte_time_ns();
+        for b in b"@ABPT 60\r\n" {
+            r.w(SCIF2 + 0x0c, 1, u32::from(*b));
+            r.run(r.t + byte);
+        }
+        let mut got = Vec::new();
+        for _ in 0..200 {
+            r.run(r.t + 5 * byte);
+            let mut last = None;
+            while r.r(SCIF2 + 0x1c, 2) & 0x1f != 0 {
+                last = Some(r.r(SCIF2 + 0x14, 1) as u8);
+            }
+            got.extend(last);
+        }
+        assert_eq!(String::from_utf8(got).unwrap(), "[ABPT] Done\r\n");
     }
 
     #[test]

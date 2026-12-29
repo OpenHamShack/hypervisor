@@ -408,10 +408,10 @@ pub static CONTROLS: [Control; 34] = [
         node: 8,
         pivot: [0.0896, 0.0355, 0.0],
         axis: [0.0, 0.0, 1.0],
-        min: [0.063399, 0.009299001, 0.000013639498],
-        max: [0.11580099, 0.061701, 0.03213504],
+        min: [0.063399, 0.009299001, 0.000008093369],
+        max: [0.11580099, 0.061701, 0.021601059],
         r_in: 0.0,
-        r_out: 0.026263699,
+        r_out: 0.026200002,
         detents_per_rev: 50,
         range_deg: 0.0,
     },
@@ -519,7 +519,10 @@ pub static UNMATCHED: [(&str, &str); 7] = [
     ("PTT", "the hand microphone's PTT line; the model has no microphone"),
 ];
 
-/// The asset itself (notes/radio-asset.md), 4934954 bytes.
+/// The asset itself (notes/radio-asset.md), 4975786 bytes.
+/// Behind the off-by-default `model3d` feature: the textures are the maker's panel,
+/// photographed and baked, so a published build (apps/emulator) leaves it off and loads
+/// a model file at run time instead. The table above needs nothing from it.
 #[cfg(feature = "model3d")]
 pub static ASSET: &[u8] = include_bytes!("../asset/ic7300.ihvm");
 #[cfg(not(feature = "model3d"))]

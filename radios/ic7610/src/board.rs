@@ -2,9 +2,15 @@
 //! Main and SUB have independent instances; only CS2 is shared.
 use crate::companion::{SCI_BASE, Sci};
 use hv_core::i2c::I2cTarget;
+#[cfg(feature = "ethernet")]
+use hv_core::mdio::MdioTarget;
 use hv_core::mmio::{Ctx, Device, GuestMem, IrqSink};
+#[cfg(feature = "ethernet")]
+use parts::lan8710::{self, Lan8710};
+#[cfg(feature = "ethernet")]
+use parts::smi::Phy;
 use parts::eeprom24::Eeprom24;
-use rza1::{Peers, Soc};
+use rza1::{spi::SpiTarget, Peers, Soc};
 use crate::serial::{Port, Serial};
 
 pub const CS1_BASE: u32 = 0x0400_0000;
@@ -12,17 +18,67 @@ pub const CS2_BASE: u32 = 0x0800_0000;
 pub const CS2_SIZE: usize = 0x10000;
 pub const FONT_BASE: u32 = 0x2086_9c58;
 pub const FONT_SIZE: u32 = 0x204;
-pub const CMD_BASE: u32 = 0xe800_e000;
-pub const CMD_IRQ: u32 = 162;
-pub const CMD_DELAY_NS: u64 = 50_000;
+/// Main's RSPI3, the RF FPGA's control and scope port (rf_scope.rs).
+const RF_RSPI: usize = 3;
+/// P5_4 selects which receiver an RSPI3 selection is for.
+const RF_RECEIVER: (usize, u16) = (5, 1 << 4);
 pub const ADC_IRQ: u32 = 170;
 const PEER_NS: u64 = 100_000;
+/// Main's port pins to the Front CPU (SM 11-8): FPWS, the DISPLAY unit's
+/// supply enable, and FRES, its RES#. See `Board::front_lines`.
+const FPWS: (u8, u8) = (5, 10);
+const FRES: (u8, u8) = (1, 5);
+/// Where the RF FPGA's serial flash starts in AUXF slot 1 (`Board::new`).
+pub const RF_FLASH_IN_AUX1: usize = 12 << 20;
+/// POWER (S501 on the DISPLAY unit, to ground: SM p. 81) reaches Main as
+/// PWRK, IC4001 ball A17, which is P1_6 (SM p. 88); the RZ/A1H's pin
+/// table (R01UH0403 Table 54.13) gives that pin IRQ6 as its fourth
+/// alternative function, the one Main selects before it sleeps. So POWER
+/// is P1_6 and IRQ6, active low. IRQ5 was tried here once and is wrong:
+/// that line is P2_0's, PDV below, and a press on it woke Main from
+/// software standby with no handler armed, so the key did nothing.
+const PWRK: (u8, u8) = (1, 6);
+const PWRK_IRQ: u32 = 6;
+/// PDV, IC4361's detector on the HV supply (SM p. 77), is P2_0, ball L21,
+/// with a 47 k pull-down (SM p. 88), and IRQ5 as its sixth alternative
+/// function (Table 54.15). High while DC is present, which in this model
+/// is always: it is in `Board::new`'s idle-high list, and nothing drives
+/// it low. Main reads it before it accepts a press, and after losing DC
+/// while on it arms IRQ5 so that the supply's return switches it back on.
+const PDV: (u8, u8) = (2, 0);
+/// The mailbox byte Main sets after each command word for SUB, and SUB
+/// clears once it has taken it; and SUB's IRQ line that follows it.
+const COMMAND_FLAG: u32 = 0x4b;
+const RZD_IRQI: u32 = 2;
+/// P4_11 (CRXD/CBSY) is the [REMOTE] jack's CI-V bus-busy sense. Main
+/// 1.45's SCIF3 send path (0x200177cc) re-arms on its backoff and never
+/// transmits unless this pin reads 1, so with it at its reset 0 the radio
+/// took every command and answered none, not even the first byte. A cross
+/// check against another emulator's working 7610 CI-V (25 Dec) found the
+/// pin high there. The board-side circuit (jack wiring, any inverting
+/// stage, whether incoming data pulls it low) is unconfirmed, so only the
+/// certain part is modelled: it reads 1 while nothing drives it.
+const CRXD_SENSE: (usize, u16) = (4, 1 << 11);
 // Main 1.45: REMOTE is SCIF3; CP2102 CI-V is SCIF6 (unlinked).
 // See notes/ic7610-serial.md for the firmware trace and physical link switch.
 pub const CIV_SCIF: usize = 3;
 pub const CIV_BASE: u32 = 0xe800_8800;
 pub const CIV_ADDRESS: u8 = 0x98;
 pub const CIV_BYTES: usize = crate::serial::BYTES;
+
+/// What `Board::new` returns: a box on the PC host, where a Board must
+/// not travel by value (see `Board::new`), and the Board itself on the
+/// Pi, which has no allocator.
+#[cfg(feature = "pchost")]
+pub type Made<T> = alloc::boxed::Box<T>;
+#[cfg(not(feature = "pchost"))]
+pub type Made<T> = T;
+/// `Box::new(literal)` only where `Made` is a box, so the literal is
+/// still written straight into the allocation there.
+#[cfg(feature = "pchost")]
+macro_rules! made { ($e:expr) => { alloc::boxed::Box::new($e) } }
+#[cfg(not(feature = "pchost"))]
+macro_rules! made { ($e:expr) => { $e } }
 
 /// Main's IC4211, a 16 KiB 24C128 on RIIC0.
 /// EEPROM serial/address behaviour comes from the shared 24Cxx part.
@@ -65,37 +121,48 @@ impl I2cTarget for Eeprom {
 }
 
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
-#[cfg_attr(feature = "snapshot", snapshot(version = 1))]
+#[cfg_attr(feature = "snapshot", snapshot(version = 2))]
 pub struct Parts {
     pub eeprom: Eeprom,
     pub power: bool,
     pub audio: crate::audio::Audio,
     pub rf_version: crate::rf_version::RfVersion,
+    pub rf_scope: crate::rf_scope::RfScope,
     main: bool,
+    /// Main's Ethernet PHY on the controller's MDIO pins, strapped as the
+    /// IC-9700's is (MODE 111, PHYAD 0). Only with `ethernet`: the boot
+    /// every release has been checked against has none, and hv's image has
+    /// nothing to carry frames further.
+    #[cfg(feature = "ethernet")]
+    pub phy: Phy<Lan8710>,
 }
 impl Peers for Parts {
+    fn spi(&mut self, ch: usize) -> Option<&mut dyn SpiTarget> {
+        (self.main && ch == RF_RSPI).then_some(&mut self.rf_scope as &mut dyn SpiTarget)
+    }
     fn ssif(&mut self) -> Option<&mut dyn rza1::ssif::SsifPeer> { Some(&mut self.audio) }
     fn i2c(&mut self, channel: usize) -> Option<&mut dyn I2cTarget> {
         (self.main && channel == 0).then_some(&mut self.eeprom as &mut dyn I2cTarget)
     }
+    // SUB's controller is never brought up, so only Main's reaches a PHY.
+    #[cfg(feature = "ethernet")]
+    fn mdio(&mut self) -> Option<&mut dyn MdioTarget> { self.main.then_some(&mut self.phy as &mut dyn MdioTarget) }
 }
 
 #[derive(Default, Debug)]
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
-#[cfg_attr(feature = "snapshot", snapshot(version = 1))]
+#[cfg_attr(feature = "snapshot", snapshot(version = 2))]
 pub struct LinkStats {
     pub cs2_ready_reads: u64,
     pub cs2_handshake_writes: u64,
     pub paint_requests: u64,
-    pub commands: u64,
-    pub command_acks: u64,
     pub civ_to_cpu: u64,
     pub civ_from_cpu: u64,
     pub civ_lost: u64,
 }
 
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
-#[cfg_attr(feature = "snapshot", snapshot(version = 3))]
+#[cfg_attr(feature = "snapshot", snapshot(version = 6))]
 pub struct Board {
     pub soc: Soc,
     pub parts: Parts,
@@ -108,23 +175,22 @@ pub struct Board {
     rf_disconnected: bool,
     rf_connected: bool,
     cs1_pos: usize,
-    strobe: u8,
-    cmd_due: Option<u64>,
     peer_due: u64,
     applied_power: bool,
     serial: [Serial; 2],
     serial_levels: [bool; 2],
-    civ_address: u8,
     speaker: crate::receive::Speaker,
     display: bool,
     shared_cs2: bool,
     command_tick: Option<u64>,
+    /// RZD_IRQI as last driven (display only; see `display_command`).
+    rzd_irqi: bool,
 }
 
 impl Board {
     #[cfg(feature = "snapshot")]
     pub fn snapshot_ready(&self) -> Result<(), &'static str> {
-        if self.parts.power || !self.sci.panel.snapshot_ready() {
+        if self.parts.power || !self.sci.snapshot_ready() {
             return Err("snapshot requires released panel controls");
         }
         if self.soc.dev.sdhi0.snapshot_has_card() {
@@ -133,9 +199,24 @@ impl Board {
         Ok(())
     }
 
-    pub fn new(image: &[u8], _unix: i64, aux: &[&'static [u8]]) -> Self {
+    /// Returns a `Box` because a `Board` is about 1.4 MiB (`rza1::Soc`
+    /// 1.07 MiB, `receive::Link` 220 KiB, the CS2 mailbox 64 KiB) and
+    /// rustc copies a struct that size on every by-value move: a
+    /// `-> Self` constructor's result, an `if` arm, a `Box::new(..)`
+    /// argument. Built this way, `pchost::new_host`'s release frame held
+    /// three of them (4.2 MiB, read from its stack probe) and overflowed
+    /// the 2 MiB stack of a spawned thread, so only the main thread and
+    /// 64 MiB worker threads could create a Board. `Box::new(Self {..})`
+    /// is lowered to allocate-then-write, so the Board is never on the
+    /// stack; the large temporaries left are the `Soc` on its way in
+    /// (`Soc::new`, shared with every radio) and nothing of this crate's.
+    ///
+    /// Only where there is an allocator: the Pi build (no `pchost`) has
+    /// none and keeps the Board in a static `Vm`, written in place by
+    /// hv's own `ptr::write`, so there `Made` is the Board itself.
+    pub fn new(image: &[u8], _unix: i64, aux: &[&'static [u8]]) -> Made<Self> {
         let mut soc = Soc::new(crate::SOC);
-        for (port, mask) in [(0, 0x90), (1, 0xc0), (2, 1)] {
+        for (port, mask) in [(0, 0x90), (1, 0xc0), (PDV.0 as usize, 1 << PDV.1), CRXD_SENSE] {
             soc.dev.gpio.set_idle_high(port, mask);
         }
         // SCIF0/1 are clocked command handshakes, not CI-V in this model.
@@ -149,14 +230,26 @@ impl Board {
         if let Some(profile) = aux.get(1).and_then(|data| data.get(8 << 20..(8 << 20) + crate::frontpanel::PROFILE_BYTES)) {
             sci.panel.configure(profile);
         }
-        Self {
+        let mut rf_version = crate::rf_version::RfVersion::default();
+        // The Pi has two AUXF slots and the 7610 more flashes than that,
+        // so the RF FPGA's serial flash rides in slot 1 past the DISPLAY's
+        // 8 MiB and the Front CPU profile (tools/pack_image.py --rf-flash).
+        // Only its version record is modelled; with none Main says its
+        // FPGA is the wrong version, as it would on a radio.
+        if let Some(head) = aux.get(1).and_then(|data| data.get(RF_FLASH_IN_AUX1..)) {
+            rf_version.set_flash(head);
+        }
+        made!(Self {
             soc,
             parts: Parts {
                 eeprom: Eeprom::new(image),
                 power: false,
                 audio: crate::audio::Audio::new(),
-                rf_version: crate::rf_version::RfVersion::default(),
+                rf_version,
+                rf_scope: Default::default(),
                 main: true,
+                #[cfg(feature = "ethernet")]
+                phy: Lan8710::phy(lan8710::Straps::default()),
             },
             stats: LinkStats::default(),
             mailbox: [0; CS2_SIZE],
@@ -165,23 +258,21 @@ impl Board {
             rf_disconnected: false,
             rf_connected: false,
             cs1_pos: 0,
-            strobe: 0,
-            cmd_due: None,
             peer_due: PEER_NS,
             applied_power: false,
             serial: core::array::from_fn(|_| Serial::new()),
             serial_levels: [true; 2],
-            civ_address: 0,
             speaker: crate::receive::Speaker::new(),
             display: false,
             shared_cs2: false,
             command_tick: None,
-        }
+            rzd_irqi: false,
+        })
     }
 
     /// SUB owns its SoC, local timers, VDC5 and CS3. Main's provisional
     /// serial/settings/RAM companions must never run against SUB memory.
-    pub fn new_display() -> Self {
+    pub fn new_display() -> Made<Self> {
         let mut b = Self::new(&[], 0, &[]);
         b.display = true;
         b.parts.main = false;
@@ -190,6 +281,8 @@ impl Board {
         // exports P3_12 at CS2+0x60; Main 0x200a4584 treats a low level
         // as TRV active, adding the transverter offset to both LCD VFOs.
         b.soc.dev.gpio.set_idle_high(3, 1 << 12);
+        // RZD_IRQI idles low: SUB senses its rising edge.
+        b.soc.dev.extirq.set_pin(RZD_IRQI, false);
         b
     }
 
@@ -209,12 +302,34 @@ impl Board {
         self.command_tick = (enabled && self.display).then_some(now_ns + 1_000_000);
     }
 
-    fn display_command(&mut self, mem: &mut dyn GuestMem) {
+    fn display_command(&mut self, ctx: &Ctx, mem: &mut dyn GuestMem) {
         // D2's IRQ497 handler (0x2000b504) reads +4c, clears +4d,
         // and dispatches commands 1/2. Main owns the command/strobe.
         let mut strobe = [0];
         let _ = mem.read(CS2_BASE + 0x4d, &mut strobe);
         self.soc.gic.set_level(497, strobe[0] != 0);
+        // RZD_IRQI, the mailbox FPGA's other line to this CPU (P1_2,
+        // IRQ2: SM p. 90 ball B18, R01UH0403 Table 54.13), follows the
+        // flag Main raises with each command word. Nothing else can be
+        // what it signals: SUB arms it, rising edge, only in its
+        // power-off sleep, and Main's power-on, which must wake it, does
+        // nothing but write the command word and that flag (no port pin,
+        // no other mailbox byte) before it waits for SUB to clear the
+        // flag. Without it SUB slept through every power-on but the
+        // first and Main waited for it for ever. Sampled, like the strobe
+        // above, at each SUB access and mailbox poll (at most 100 us
+        // apart): both CPUs reach CS2 as plain memory on the PC, so no
+        // write passes through here. A clear and a new post inside one
+        // poll would merge into one edge; SUB only listens for one while
+        // it sleeps, seconds after it took the power-off command.
+        let mut posted = [0];
+        let _ = mem.read(CS2_BASE + COMMAND_FLAG, &mut posted);
+        let posted = posted[0] != 0;
+        if posted != self.rzd_irqi {
+            self.rzd_irqi = posted;
+            self.soc.dev.extirq.set_pin(RZD_IRQI, posted);
+            self.soc.touch(rza1::map::INTC_EXT_BASE, ctx, mem, &mut self.parts);
+        }
     }
 
     fn adc_irq(&mut self, ctx: &Ctx) {
@@ -248,7 +363,7 @@ impl Board {
             return Some((u32::from_le_bytes(bytes), "cs2-shared"));
         }
         if self.display {
-            self.display_command(mem);
+            self.display_command(ctx, mem);
             return self.soc.read(ctx, addr, size, mem, &mut self.parts);
         }
         let off = addr.wrapping_sub(CS1_BASE);
@@ -281,16 +396,6 @@ impl Board {
                 "companion-sci",
             ));
         }
-        if addr.wrapping_sub(CMD_BASE) < 0x100 {
-            return Some((
-                match addr - CMD_BASE {
-                    3 => 0x40,
-                    0x20 => self.strobe as u32,
-                    _ => 0,
-                },
-                "cmd-fifo",
-            ));
-        }
         let r = self.soc.read(ctx, addr, size, mem, &mut self.parts);
         self.serial(ctx, mem);
         r
@@ -310,7 +415,7 @@ impl Board {
             return Some("cs2-shared");
         }
         if self.display {
-            self.display_command(mem);
+            self.display_command(ctx, mem);
             let r = self.soc.write(ctx, addr, size, value, mem, &mut self.parts);
             if addr.wrapping_sub(rza1::map::ADC_BASE + 0x60) < 2 { self.adc_irq(ctx); }
             return r;
@@ -352,38 +457,17 @@ impl Board {
                 .write(addr - SCI_BASE, value as u8, ctx.now_ns, &mut self.soc.gic);
             return Some("companion-sci");
         }
-        if addr.wrapping_sub(CMD_BASE) < 0x100 {
-            match (addr - CMD_BASE, value as u8) {
-                (0, 0x48) => {
-                    self.cmd_due = Some(ctx.now_ns + CMD_DELAY_NS);
-                    self.stats.commands += 1;
-                }
-                (0, 8) => {
-                    self.cmd_due = None;
-                    self.soc.gic.set_level(CMD_IRQ, false);
-                    self.stats.command_acks += 1;
-                }
-                (0x20, v) => self.strobe = v,
-                _ => {}
-            }
-            return Some("cmd-fifo");
-        }
         let r = self.soc.write(ctx, addr, size, value, mem, &mut self.parts);
         if addr.wrapping_sub(rza1::map::ADC_BASE + 0x60) < 2 { self.adc_irq(ctx); }
+        if addr.wrapping_sub(rza1::map::GPIO_BASE) < rza1::map::GPIO_SIZE {
+            let (port, bit) = RF_RECEIVER;
+            self.parts.rf_scope.set_receiver(usize::from(self.soc.dev.gpio.out_level(port) & bit != 0));
+        }
         self.serial(ctx, mem);
         r
     }
 
     fn serial(&mut self, ctx: &Ctx, mem: &mut dyn GuestMem) {
-        let mut address = [0];
-        if mem.read(crate::serial::ADDRESS, &mut address).is_ok() {
-            if self.civ_address != address[0] {
-                self.civ_address = address[0];
-                for serial in &mut self.serial { serial.session(); }
-            }
-        } else {
-            self.civ_address = 0; // unavailable firmware state fails closed
-        }
         let linked = self.usb_linked();
         let dev = &mut self.soc.dev;
         while let Some(byte) = dev.scif[CIV_SCIF].tx_take(ctx.now_ns) {
@@ -428,7 +512,9 @@ impl Board {
         while let Some(b) = self.soc.dev.scif[1].tx_take(ctx.now_ns) {
             self.parts.rf_version.transmit(b);
         }
+        let mut front_lines = false;
         while let Some(pin) = self.soc.dev.gpio.pop_change() {
+            front_lines |= matches!((pin.port, pin.bit), FPWS | FRES);
             if let Some(bytes) = self.parts.rf_version.pin(pin.port, pin.bit, pin.high) {
                 // Main clocks both RF receivers with SCIF1's dummy TX.
                 // P2_8 selects SCIF1 RX; P2_10 selects SCIF0 RX, whose
@@ -448,12 +534,37 @@ impl Board {
                 for b in bytes { rx.rx_push(ctx.now_ns, b); }
             }
         }
+        #[cfg(feature = "pchost")]
+        if front_lines {
+            self.front_lines(ctx.now_ns);
+        }
+        #[cfg(not(feature = "pchost"))]
+        let _ = front_lines;
+    }
+
+    /// Main's two lines to the Front CPU (SM 11-8, Main's P5_10 and P1_5),
+    /// as the DISPLAY unit sees them: FPWS enables its 3.3 V regulator,
+    /// whose enable is pulled down, so the board is unpowered until Main
+    /// drives it high; FRES is RES#, pulled up on the DISPLAY unit, so it
+    /// is released unless Main drives it low.
+    #[cfg(feature = "pchost")]
+    fn front_lines(&mut self, now: u64) {
+        let gpio = &self.soc.dev.gpio;
+        let driven = |(port, bit): (u8, u8)| match gpio.pin_mode(port as usize, bit as u32) {
+            rza1::gpio::PinMode::Port { output: true } => Some(gpio.out_level(port as usize) >> bit & 1 != 0),
+            _ => None,
+        };
+        let powered = driven(FPWS).unwrap_or(false);
+        let released = driven(FRES).unwrap_or(true);
+        if let Some(link) = self.sci.link.as_mut() {
+            link.lines(now, powered, released);
+        }
     }
 
     pub fn run_due(&mut self, ctx: &Ctx, mem: &mut dyn GuestMem) {
         self.soc.run_due(ctx, mem, &mut self.parts);
         if self.display {
-            self.display_command(mem);
+            self.display_command(ctx, mem);
             if self.command_tick.is_some_and(|due| due <= ctx.now_ns) {
                 // Set pending as ICDISPR would, not as a device pulse: the
                 // GIC drops a pulse on an input the firmware left
@@ -473,25 +584,17 @@ impl Board {
         }
         self.sci.run_due(ctx.now_ns, &mut self.soc.gic);
         self.serial(ctx, mem);
-        if self.cmd_due.is_some_and(|t| t <= ctx.now_ns) {
-            self.cmd_due = None;
-            self.soc.gic.set_level(CMD_IRQ, true); // held until opcode 8
-        }
         if ctx.now_ns >= self.peer_due {
+            // Only the polling deadline: Main's RAM is the firmware's own.
+            // Until 29 Dec 2026 this also set bits at three fixed 1.45 RAM
+            // addresses every 100 us, stand-ins from before the Front CPU
+            // and SUB ran their own programs. In any other release those
+            // addresses hold other variables: in 1.30 one is the RTOS's
+            // "initialised" flag, so its kernel skipped building its task
+            // pools, created no first task, and Main stopped at the end of
+            // its startup with the screen dark. Nothing here may know where
+            // a release keeps anything.
             self.peer_due = ctx.now_ns + PEER_NS;
-            // Reference subcpu3.c's default provisional RAM stand-ins.
-            // Preserve them explicitly; these are not real panel protocols.
-            let mut op = [0];
-            let _ = mem.read(0x2020_14f0, &mut op);
-            if op[0] & 0x80 == 0 {
-                let _ = mem.write(0x2020_14f0, &[op[0] | 0x10]);
-            }
-            let mut active = [0];
-            let _ = mem.read(0x2020_02d5, &mut active);
-            let _ = mem.write(0x2020_02d5, &[active[0] | 0x80]);
-            for i in 0..6 {
-                let _ = mem.write(0x2086_8832 + i * 0x14, &[1]);
-            }
         }
         // Board code above only changes SCIF0/1 replies outside Soc. Other devices were settled by run_due;
         // repeating their work at every serial-byte deadline can keep EL2
@@ -519,7 +622,6 @@ impl Board {
         [
             self.soc.next_event_ns(),
             self.sci.next_event_ns(),
-            self.cmd_due,
             Some(self.peer_due),
             self.serial[0].next_event_ns(),
             self.serial[1].next_event_ns(),
@@ -543,7 +645,7 @@ impl Board {
     }
     pub fn panel(&mut self) -> crate::fpctl::Panel<'_> {
         crate::fpctl::Panel {
-            front: &mut self.sci.panel,
+            front: &mut self.sci,
             power: &mut self.parts.power,
             main: !self.display,
         }
@@ -553,12 +655,24 @@ impl Board {
         !self.display && self.sci.panel.configure(profile)
     }
     pub fn front_panel_configured(&self) -> bool { !self.display && self.sci.panel.profile().is_some() }
+    /// Run the Front CPU's own program (`lzss::front_program`) behind
+    /// Main's SCI instead of the behavioural imitation. A profile, if also
+    /// configured, then only supplies touch (see companion.rs).
+    #[cfg(feature = "pchost")]
+    pub fn attach_front_cpu(&mut self, program: &[u8]) {
+        if !self.display {
+            self.sci.link = Some(std::boxed::Box::new(crate::frontcpu::Link::new(program)));
+        }
+    }
+    #[cfg(feature = "pchost")]
+    pub fn front_cpu(&self) -> Option<&crate::frontcpu::Link> {
+        self.sci.link.as_deref()
+    }
     pub fn apply_lines(&mut self, ctx: &Ctx, mem: &mut dyn GuestMem) {
         if self.applied_power != self.parts.power {
             self.applied_power = self.parts.power;
-            self.soc.dev.gpio.set_pin(1, 6, !self.parts.power);
-            // Main installs the POWER standby wake handler on IRQ5 (GIC 37).
-            self.soc.dev.extirq.set_pin(5, !self.parts.power);
+            self.soc.dev.gpio.set_pin(PWRK.0 as usize, PWRK.1 as u32, !self.parts.power);
+            self.soc.dev.extirq.set_pin(PWRK_IRQ, !self.parts.power);
             self.soc.update_all(ctx, mem, &mut self.parts);
         }
     }
@@ -566,7 +680,7 @@ impl Board {
     pub fn usb_linked(&self) -> bool { self.soc.dev.gpio.out_level(8) & (1 << 10) != 0 }
     pub fn serial_room(&self, port: Port) -> usize { self.serial[port.index()].room() }
     pub fn serial_feed(&mut self, port: Port, data: &[u8]) -> usize {
-        self.serial[port.index()].feed(data, self.civ_address)
+        self.serial[port.index()].feed(data)
     }
     pub fn serial_take(&mut self, port: Port) -> Option<u8> { self.serial[port.index()].take() }
     pub fn serial_session(&mut self, port: Port) { self.serial[port.index()].session(); }
@@ -598,6 +712,7 @@ impl Board {
     /// Interleaved 48 kHz stereo USB AF, before speaker AF controls.
     pub fn set_usb_af(&mut self, sink: &'static dyn hv_core::pcm::PcmSink) { self.parts.audio.set_usb_af(sink); }
     pub fn listening(&self) -> bool { self.parts.audio.listening() }
+    pub fn rf_connected(&self) -> bool { self.rf_connected }
     pub fn rf_connect(&mut self) {
         self.rf_connected = true;
         // A replacement can arrive before the deferred disconnect has
@@ -623,15 +738,51 @@ impl Board {
         self.rf.refresh(mem, &mut self.parts.audio);
         self.rf.feed(ctx.now_ns, data, mem, &mut self.parts.audio);
         self.parts.rf_version.set_levels(self.rf.levels());
+        self.rf_sweeps_to_fpga();
+    }
+    /// With Main and SUB both running (`native`), a finished sweep goes to
+    /// the RF FPGA's scope port for Main to ask for (rf_scope.rs).
+    fn rf_sweeps_to_fpga(&mut self) {
+        for rx in 0..2 {
+            self.rf.set_window(rx, self.parts.rf_scope.window(rx));
+            if let Some(row) = self.rf.scope.take(rx) {
+                self.parts.rf_scope.offer(rx, row);
+            }
+        }
     }
     pub fn rf_tick(&mut self, ctx: &Ctx, mem: &mut dyn GuestMem, listening: bool) {
         self.rf_reset(mem);
         self.rf.tick(ctx.now_ns, mem, &mut self.parts.audio, listening);
         self.parts.rf_version.set_levels(self.rf.levels());
+        self.rf_sweeps_to_fpga();
     }
     pub fn rf_out_take(&mut self) -> Option<u8> { self.rf.out_take() }
+    /// The source's full scale in dBm x 10, when it knows it
+    /// (receive::Link::set_full_scale).
+    pub fn rf_full_scale(&mut self, dbm10: Option<i32>) { self.rf.set_full_scale(dbm10); }
+    /// The radio's dial and mode as its CI-V reports them (receive::Link::set_dial).
+    pub fn rf_dial(&mut self, dial: Option<(i64, parts::iq::Mode)>) { self.rf.set_dial(dial); }
+    /// Whether the receiver's I/Q draws the scope (receive::Link::set_sweeps).
+    pub fn rf_sweeps(&mut self, on: bool) { self.rf.set_sweeps(on); }
     pub fn rf_diagnostic(&self) -> crate::receive::Diagnostic { self.rf.diagnostic() }
 
+}
+
+// The LAN cable (src/lan.rs) lends only frames and a link partner; IP and
+// the RS-BA1 server stay in Main's own firmware, as on the IC-9700, whose
+// block this is. Main's Ethernet controller is already in rza1's device
+// table, so the board's MMIO dispatch needs nothing more.
+#[cfg(feature = "ethernet")]
+impl Board {
+    pub fn lan_link(&mut self, up: bool) {
+        self.parts.phy.regs.set_partner(up.then_some(0x01e1));
+    }
+    pub fn lan_feed(&mut self, frame: &[u8], mem: &mut dyn GuestMem) -> bool {
+        self.soc.dev.ether.receive_frame(frame, &mut hv_core::mmio::Io { mem, irq: &mut self.soc.gic })
+    }
+    pub fn lan_take(&mut self, out: &mut [u8]) -> usize {
+        self.soc.dev.ether.take_frame(out)
+    }
 }
 
 fn panel_byte(i: usize) -> u8 {
@@ -655,4 +806,32 @@ pub fn font_read(off: u32, size: u8) -> u32 {
         }
     };
     (0..size.min(4)).fold(0, |v, i| v | byte(off + i as u32) << (8 * i))
+}
+
+#[cfg(all(test, feature = "snapshot"))]
+mod tests {
+    use super::*;
+    use hv_core::snapshot::{Result, State, Write};
+
+    struct Bytes(Vec<u8>);
+    impl Write for Bytes {
+        fn bytes(&mut self, b: &[u8]) -> Result<()> { self.0.extend_from_slice(b); Ok(()) }
+    }
+
+    /// The snapshot derive once sat above an unrelated type alias, so
+    /// `Parts` could not derive `State` and the feature did not build.
+    /// The EEPROM is the one part of `Parts` whose contents a restore
+    /// must not lose: it holds the radio's settings.
+    #[test]
+    fn eeprom_contents_survive_a_snapshot() {
+        let mut image = vec![0xffu8; 16384];
+        image[..4].copy_from_slice(b"EEPR");
+        image[16383] = 0x5a;
+        let a = Eeprom::new(&image);
+        let mut saved = Bytes(Vec::new());
+        a.save(&mut saved).unwrap();
+        let mut b = Eeprom::new(&[]);
+        b.load(&mut &saved.0[..]).unwrap();
+        assert_eq!(b.contents(), &image[..]);
+    }
 }

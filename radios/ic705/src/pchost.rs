@@ -96,6 +96,7 @@ pub struct Host {
     dv_input: Option<(std::vec::Vec<[i32; 2]>, usize)>,
     tuning: input::civ::Tuning,
     speaker: std::sync::Arc<Ring<131072>>,
+    outside: std::boxed::Box<parts::iq::OutsideChain<2048, POINTS>>,
 }
 
 pub fn new_host(ram: *mut u8, flash: *mut u8, aux: *mut u8, eeprom: &[u8]) -> Host {
@@ -110,9 +111,20 @@ pub fn new_host(ram: *mut u8, flash: *mut u8, aux: *mut u8, eeprom: &[u8]) -> Ho
         dv_input: None,
         tuning: input::civ::Tuning::new(),
         speaker,
+        outside: std::boxed::Box::default(),
         board,
         mem: Memory { ram, flash },
     }
+}
+
+/// The unit identities a release's main program checks, from its update
+/// header (`Board::set_release_units`). Call before the CPU starts.
+pub fn set_release_units(h: &mut Host, sub: &str, region: Option<u8>, dv: &str, if_dsp: [&str; 3]) {
+    h.board.set_release_units(sub, region, dv, if_dsp);
+}
+
+pub fn set_wlan_versions(h: &mut Host, versions: [u8; 12]) {
+    h.board.set_wlan_versions(versions);
 }
 
 /// Read the physical EEPROM halves in device order, without mutating the
@@ -182,6 +194,56 @@ pub fn next_event_ns(h: &Host) -> u64 {
 }
 pub fn irq(h: &Host) -> bool {
     h.board.irq_line()
+}
+
+/// The WLAN module's UDP, serviced as hv's `netlink_udp705` does on the
+/// Pi: the firmware's own RS-BA1 server runs on its sockets through the
+/// NWP model (`wlan::sock`), and only `udpframe`s cross to the host's
+/// real sockets (apps/emulator's interfaces::udp), including the CONFIG
+/// frame that gives the station its address. `config`, when given, is
+/// that frame's body (address, mask, gateway, DNS; all zero for no
+/// network), fed first, as the Pi's stack publishes one whenever its
+/// interface changes. `budget` bounds the frames moved each way per call.
+pub fn udp_service<const N: usize>(
+    h: &mut Host,
+    ns: u64,
+    config: Option<&[u8; 16]>,
+    from_guest: &hv_core::bytering::ByteRing<N>,
+    to_guest: &hv_core::bytering::ByteRing<N>,
+    budget: usize,
+) {
+    use hv_core::udpframe;
+    let mut f = [0u8; udpframe::MAX];
+    if let Some(config) = config {
+        let head = udpframe::Header { kind: hv_core::guestnet::CONFIG, len: 0, port: 0, peer: [0; 4], peer_port: 0 };
+        let n = udpframe::put(&mut f, head, config);
+        h.board.udp_feed(&Ctx { now_ns: ns }, &mut h.mem, &f[..n]);
+    }
+    for _ in 0..budget {
+        if from_guest.free() < udpframe::MAX {
+            break;
+        }
+        let k = h.board.udp_take(&mut f);
+        if k == 0 {
+            break;
+        }
+        from_guest.push(&f[..k]);
+    }
+    for _ in 0..budget {
+        if to_guest.len() < udpframe::HEADER {
+            break;
+        }
+        to_guest.pop(&mut f[..udpframe::HEADER]);
+        let Some(head) = udpframe::Header::decode(&f) else {
+            to_guest.clear();
+            break;
+        };
+        let len = head.len as usize;
+        if to_guest.pop(&mut f[udpframe::HEADER..udpframe::HEADER + len]) != len {
+            continue;
+        }
+        h.board.udp_feed(&Ctx { now_ns: ns }, &mut h.mem, &f[..udpframe::HEADER + len]);
+    }
 }
 
 pub fn civ_feed(h: &mut Host, data: &[u8]) -> usize {
@@ -276,9 +338,61 @@ pub fn panel_touch(h: &mut Host, ns: u64, at: Option<(i32, i32)>) {
     h.board.panel().touch(ns, at);
     h.board.apply_lines(&Ctx { now_ns: ns }, &mut h.mem);
 }
+/// Pot `id` set to `value` (0..255), as fpctl's `pot` does: for a radio
+/// with pots; the IC-705 has none (its AF and RF/SQL are an encoder).
+pub fn panel_pot(h: &mut Host, ns: u64, id: usize, value: u8) {
+    h.board.panel().pot(ns, id, value);
+    h.board.apply_lines(&Ctx { now_ns: ns }, &mut h.mem);
+}
+/// Pot `id` as the radio has it, so the panel draws a knob where it is and
+/// a drag starts from there; None if the radio does not say.
+pub fn panel_pot_value(h: &mut Host, id: usize) -> Option<u8> {
+    h.board.panel().pot_value(id)
+}
+/// The firmware's panel lamps (TX/RX and the like), for the panel's LEDs.
+pub fn panel_leds(h: &mut Host) -> radio3d::leds::Leds {
+    h.board.panel().leds()
+}
 
 /// The VDC5 scanout registers and guest RAM, as `tests/firmware_lcd.py`
 /// reads them, for `lcd::capture` to decode without reaching into `Host`.
 pub fn lcd_register(h: &mut Host, ns: u64, addr: u32) -> u32 {
     read(h, ns, addr, 4)
+}
+
+// ---- a receiver on the PC (apps/emulator's Receiver panel) ---------------
+//
+// The same receive adapter as the fixture above, fed from the PC's KiwiSDR,
+// rtl_tcp or recording through its own chain, so the fixture's chain and
+// its sample clock are left exactly as the acceptance tests know them.
+
+/// One slice of I/Q from the PC's receiver.
+pub fn rf_iq(h: &mut Host, slice: &parts::iq::Slice, iq: &[[i16; 2]]) {
+    let d = &h.board.parts.ifdsp;
+    let scope = ScopeConfig::new(
+        d.frequency.map_or(slice.dial_hz, i64::from) + d.display_scope_offset_hz(),
+        ((d.scope_word >> 8) & 1023).max(1) * 1000,
+    );
+    let p = &mut h.board.parts;
+    let mut adapter = Receive { dsp: &mut p.ifdsp, dv: &mut p.dv, audio: &mut p.audio };
+    adapter.calibration_from(&mut h.mem);
+    h.outside.run(slice, scope, iq, &mut adapter);
+}
+
+/// A row of the receiver's own waterfall for the scope: the first bin's
+/// lower edge and the bin width in Hz, the bins in dBm x 10, and the dBm
+/// to draw at the scope's bottom.
+pub fn rf_spectrum(h: &mut Host, ns: u64, start_hz: f64, bin_hz: f64, floor_dbm10: i32, dbm10: &[i16]) {
+    let Some((start, bin)) = parts::rflink::spectrum_coordinates(start_hz, bin_hz) else { return };
+    let p = &mut h.board.parts;
+    let mut adapter = Receive { dsp: &mut p.ifdsp, dv: &mut p.dv, audio: &mut p.audio };
+    parts::rflink::RfSink::reference(&mut adapter, floor_dbm10);
+    parts::rflink::RfSink::spectrum(&mut adapter, ns, start, bin, dbm10);
+}
+
+/// The receiver went: back to the radio's own quiet.
+pub fn rf_off(h: &mut Host) {
+    h.outside.clear();
+    let p = &mut h.board.parts;
+    parts::rflink::RfSink::off(&mut Receive { dsp: &mut p.ifdsp, dv: &mut p.dv, audio: &mut p.audio });
 }

@@ -59,3 +59,26 @@ fn regional_metadata_changes_only_the_sub_identity_letter() {
     assert_eq!(e, sub_reply(b"IHV97VER3.62-0003.27"), "legacy metadata keeps the global identity");
     assert_eq!(versions(&[&[], b"IHV97VER3.62-0003.272.10-J00"]), versions(&[]));
 }
+
+/// What a host that runs any official update does (apps/emulator, from the
+/// update header): the same identities as the matching metadata record,
+/// and any other well-formed release's own.
+#[test]
+fn release_units_set_after_construction_match_the_metadata_record() {
+    let set = |dsp: &str, fpga: &str, region: &str| {
+        let mut board = Board::new(&[], 0, &[]);
+        board.set_release_units(dsp, fpga, region);
+        board
+    };
+    let read = |board: &mut Board| {
+        let fpga = board.parts.fpga.read(0x7f0, 4);
+        board.parts.dsp.set_reset(false);
+        let status: Vec<_> = (0..23).map(|_| board.parts.dsp.transfer(0, 0xff)).collect();
+        (fpga, status[10..18].to_vec())
+    };
+    assert_eq!(read(&mut set("3.51-000", "3.25", "2.10-E00")), {
+        let mut b = Board::new(&[], 0, &[&[], b"IHV97VER3.51-0003.25"]);
+        read(&mut b)
+    });
+    assert_eq!(read(&mut set("3.13-000", "3.11", "2.10-E00")), (0x0033_3131, b"3.13-000".to_vec()));
+}

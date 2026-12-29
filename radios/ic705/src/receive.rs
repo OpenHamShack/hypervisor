@@ -25,17 +25,16 @@ pub fn band(hz: u32) -> usize {
         _ => 3,
     }
 }
-/// Relative model dBm -> this firmware's three-point raw scale. Calibration
-/// is read, never seeded or overwritten; blank/invalid data uses its defaults.
+/// Model dBm -> this firmware's three-point raw scale. Calibration is read,
+/// never seeded or overwritten; blank/invalid data uses its defaults.
+///
+/// The three points are taken as S0, S9 and S9+60 on the IARU scale (S9 at
+/// -73 dBm, 6 dB an S-unit, so S0 at -127 dBm), as the IC-7300's seeded
+/// points (rf.rs) and the other radios' level maps are, so a source of
+/// known level reads the same S on every radio. S0 used to sit at -97 dBm
+/// here, which put a quiet band at S0 on this radio and S3 on the others.
 pub fn meter_raw(dbm10: i32, cal: [u16; 3]) -> u16 {
-    let [a, b, c] = cal.map(i64::from);
-    let d = dbm10 as i64;
-    let raw = if d <= -730 {
-        a + (d + 970) * (b - a) / 240
-    } else {
-        b + (d + 730) * (c - b) / 600
-    };
-    raw.clamp(0, 1023) as u16
+    parts::iq::s_meter_raw(dbm10, cal)
 }
 /// E140 scope producer 0x2011fa44: remove only the acquisition correction
 /// from a matching native state. FIX/SCROLL window selection stays CPU-owned.

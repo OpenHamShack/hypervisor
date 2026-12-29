@@ -284,6 +284,9 @@ pub struct Nwp {
     pub log_n: usize,
     recent: [(u32, u16); RECENT],
     recent_n: usize,
+    /// Firmware, PHY and NWP versions the version query reports: the
+    /// constants below unless the release says otherwise (`set_versions`).
+    versions: [u8; 12],
 }
 
 impl Default for Nwp {
@@ -293,6 +296,15 @@ impl Default for Nwp {
 }
 
 impl Nwp {
+    /// Report these firmware, PHY and NWP versions (four bytes each, in
+    /// SimpleLink order) from now on: the ones the running release's main
+    /// program was built against, as the module the update flashed would.
+    /// Releases up to 1.12 want older ones than the defaults here, and put
+    /// up "WLAN firmware is wrong version" over the operate screen without.
+    pub fn set_versions(&mut self, versions: [u8; 12]) {
+        self.versions = versions;
+    }
+
     /// Pins as `Gpio` starts them: released, high. Nothing boots until
     /// nHIB or reset has been seen low and then high.
     pub const fn new() -> Nwp {
@@ -338,6 +350,11 @@ impl Nwp {
             log_n: 0,
             recent: [(0, 0); RECENT],
             recent_n: 0,
+            versions: [
+                FW_VERSION[0], FW_VERSION[1], FW_VERSION[2], FW_VERSION[3],
+                PHY_VERSION[0], PHY_VERSION[1], PHY_VERSION[2], PHY_VERSION[3],
+                NWP_VERSION[0], NWP_VERSION[1], NWP_VERSION[2], NWP_VERSION[3],
+            ],
         }
     }
 
@@ -486,9 +503,7 @@ impl Nwp {
                     a[6..8].copy_from_slice(&20u16.to_le_bytes());
                     // SlDeviceVersion_t: ChipId (not checked; 0), then the
                     // three versions, RomVersion and padding 0.
-                    a[12..16].copy_from_slice(&FW_VERSION);
-                    a[16..20].copy_from_slice(&PHY_VERSION);
-                    a[20..24].copy_from_slice(&NWP_VERSION);
+                    a[12..24].copy_from_slice(&self.versions);
                     self.send(Msg::new(rsp, &a));
                 } else {
                     self.send(Msg::new(rsp, &a[..8]));

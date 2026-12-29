@@ -422,10 +422,10 @@ pub static CONTROLS: [Control; 35] = [
         node: 9,
         pivot: [0.0881, 0.0317, 0.0],
         axis: [0.0, 0.0, 1.0],
-        min: [0.061374642, 0.0050340206, 0.00001444267],
-        max: [0.11486022, 0.05830915, 0.033995517],
+        min: [0.061483018, 0.0050830157, 0.0000038864073],
+        max: [0.114716984, 0.058323774, 0.021601021],
         r_in: 0.0,
-        r_out: 0.027169133,
+        r_out: 0.026643356,
         detents_per_rev: 50,
         range_deg: 0.0,
     },
@@ -524,12 +524,15 @@ pub static SCREEN: Screen = Screen {
 
 /// fpctl controls the model has no part for, and why.
 pub static UNMATCHED: [(&str, &str); 3] = [
-    ("MIC_DOWN", "virtual front input supported; no microphone in the 3D asset"),
-    ("MIC_UP", "virtual front input supported; no microphone in the 3D asset"),
-    ("MIC_PTT", "virtual front input supported; no microphone in the 3D asset"),
+    ("MIC_DOWN", "the hand microphone's DOWN key; the model has no microphone"),
+    ("MIC_UP", "the hand microphone's UP key; the model has no microphone"),
+    ("MIC_PTT", "the hand microphone's PTT line; the model has no microphone"),
 ];
 
-/// The asset itself (notes/radio-asset.md), 5487402 bytes.
+/// The asset itself (notes/radio-asset.md), 5516394 bytes.
+/// Behind the off-by-default `model3d` feature: the textures are the maker's panel,
+/// photographed and baked, so a published build (apps/emulator) leaves it off and loads
+/// a model file at run time instead. The table above needs nothing from it.
 #[cfg(feature = "model3d")]
 pub static ASSET: &[u8] = include_bytes!("../asset/ic9700.ihvm");
 #[cfg(not(feature = "model3d"))]

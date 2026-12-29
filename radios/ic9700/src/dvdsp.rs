@@ -263,6 +263,14 @@ impl DvDsp {
         self.native.as_ref().and_then(|n| n.borrow().as_ref().ok()
             .map(|peer| (peer.stats(), peer.pc(), peer.is_idle())))
     }
+    /// Report another internal version from now on (see `new`). Identity
+    /// only: nothing the DSP does depends on it.
+    pub fn set_version(&mut self, version: &str) {
+        self.version = [0; 8];
+        for (d, s) in self.version.iter_mut().zip(version.bytes()) {
+            *d = s;
+        }
+    }
     /// `version`: the complete internal status version, including its suffix.
     pub fn new(version: &str) -> DvDsp {
         let mut v = [0u8; 8];

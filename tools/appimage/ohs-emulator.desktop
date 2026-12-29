@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OHS Emulator
+Comment=Run an Icom radio's own firmware on this PC
+Exec=ohs-emulator
+Icon=ohs-emulator
+Terminal=false
+Categories=Network;HamRadio;

@@ -16,7 +16,55 @@ pub struct Settings {
     pub muted: bool,
     pub volume: f32,
     pub window_size: [f32; 2],
+    pub view: View,
+    /// A radio body chosen by the user, per radio (blank: look beside the
+    /// firmware and in the data folder, src/panel/source.rs). Per radio
+    /// because a model only fits its own radio's control table.
+    pub model_paths: [String; 4],
+    /// CI-V over TCP, LAN and serial port, per radio (src/interfaces).
+    pub interfaces: crate::interfaces::Settings,
+    /// "Switch the radio on at start": hold POWER for a radio found in
+    /// standby after Start (worker::SwitchOn). On by default, so a radio
+    /// comes up working as the IC-705 always has; off for someone testing
+    /// the radio's own power-on, or its POWER key on the body.
+    pub switch_on: bool,
+    /// What the radio hears (src/receiver): the Receiver panel's choices.
+    pub receiver: crate::receiver::Settings,
 }
+
+/// What the window shows: the radio's body round its screen, worked with
+/// the mouse, or the screen alone with a row of buttons (the app's first
+/// view, still the one for a radio with no model file).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Radio,
+    Screen,
+}
+
+impl View {
+    pub fn key(self) -> &'static str {
+        match self {
+            View::Radio => "radio",
+            View::Screen => "screen",
+        }
+    }
+    pub fn parse(key: &str) -> View {
+        if key == "screen" { View::Screen } else { View::Radio }
+    }
+}
+
+impl Settings {
+    fn slot(model: Model) -> usize {
+        Model::ALL.iter().position(|&m| m == model).unwrap_or(0)
+    }
+    pub fn model_path(&self, model: Model) -> &str {
+        &self.model_paths[Self::slot(model)]
+    }
+    pub fn model_path_mut(&mut self, model: Model) -> &mut String {
+        &mut self.model_paths[Self::slot(model)]
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -26,6 +74,11 @@ impl Default for Settings {
             muted: true,
             volume: 0.5,
             window_size: [720.0, 640.0],
+            view: View::Radio,
+            model_paths: Default::default(),
+            interfaces: Default::default(),
+            switch_on: true,
+            receiver: Default::default(),
         }
     }
 }
@@ -66,6 +119,16 @@ impl Settings {
                         s.window_size = size;
                     }
                 }
+                s.view = View::parse(v["view"].as_str().unwrap_or(""));
+                s.interfaces = crate::interfaces::Settings::from_json(&v["interfaces"]);
+                // Missing in files from before the setting: on, its default.
+                s.switch_on = v["switch_on"].as_bool().unwrap_or(true);
+                s.receiver = crate::receiver::Settings::from_json(&v["receiver"]);
+                for model in Model::ALL {
+                    if let Some(p) = v["model_paths"][model.key()].as_str() {
+                        *s.model_path_mut(model) = p.into();
+                    }
+                }
             }
         }
         s
@@ -77,10 +140,17 @@ impl Settings {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let models: serde_json::Map<String, serde_json::Value> = Model::ALL
+            .iter()
+            .filter(|&&m| !self.model_path(m).is_empty())
+            .map(|&m| (m.key().to_string(), self.model_path(m).into()))
+            .collect();
         let v = serde_json::json!({
-            "radio": self.radio.key(),
+            "radio": self.radio.key(), "view": self.view.key(), "model_paths": models,
             "flash_path": self.flash_path, "speed": self.speed.key(),
             "muted": self.muted, "volume": self.volume, "window_size": self.window_size,
+            "interfaces": self.interfaces.to_json(), "switch_on": self.switch_on,
+            "receiver": self.receiver.to_json(),
         });
         fs::write(path, serde_json::to_vec_pretty(&v)?)
     }
@@ -116,6 +186,15 @@ mod tests {
             muted: false,
             volume: 0.37,
             window_size: [1010.0, 810.0],
+            view: View::Screen,
+            model_paths: ["".into(), "radios/7300 body.ihvm".into(), "".into(), "C:\\Models\\ic7610.ihvm".into()],
+            interfaces: {
+                let mut i = crate::interfaces::Settings { network: true, ..Default::default() };
+                i.radio_mut(Model::Ic9700).civ_port = 4575;
+                i
+            },
+            switch_on: false,
+            receiver: crate::receiver::Settings { kind: crate::receiver::Kind::RtlTcp, connected: true, ..Default::default() },
         };
         saved.save(&file.0).unwrap();
         let loaded = Settings::load(&file.0);
@@ -125,6 +204,12 @@ mod tests {
         assert_eq!(loaded.muted, saved.muted);
         assert_eq!(loaded.volume, saved.volume);
         assert_eq!(loaded.window_size, saved.window_size);
+        assert_eq!(loaded.view, View::Screen);
+        assert_eq!(loaded.model_paths, saved.model_paths);
+        assert_eq!(loaded.model_path(Model::Ic7300), "radios/7300 body.ihvm");
+        assert_eq!(loaded.interfaces, saved.interfaces);
+        assert!(!loaded.switch_on, "turned off, it stays off");
+        assert_eq!(loaded.receiver, saved.receiver);
     }
     #[test]
     fn old_missing_and_corrupt_settings_are_silent_by_default() {
@@ -140,6 +225,12 @@ mod tests {
         assert_eq!(loaded.window_size, [720.0, 640.0]);
         // No "radio" field: written before the selector, so an IC-705.
         assert_eq!(loaded.radio, Model::Ic705);
+        // Nor a view: the radio's body, which falls back to the screen
+        // alone by itself when there is no model file.
+        assert_eq!(loaded.view, View::Radio);
+        assert_eq!(loaded.model_paths, <[String; 4]>::default());
+        // Nor "switch the radio on at start": on, as for a new user.
+        assert!(loaded.switch_on);
     }
     #[test]
     fn every_radio_choice_round_trips_and_nonsense_is_the_705() {

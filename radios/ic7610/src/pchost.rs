@@ -66,8 +66,6 @@ pub const SUB_VBAR: u32 = crate::MAIN_ENTRY;
 pub const SUB_SP: u32 = 0xffff_fff0;
 /// Main's physical EEPROM.
 pub const EEPROM_BYTES: usize = 16384;
-/// The Front CPU profile's fixed size (`frontpanel::PROFILE_BYTES`).
-pub const FRONT_PROFILE_BYTES: usize = crate::frontpanel::PROFILE_BYTES;
 /// The panel SUB composites, in pixels.
 pub const LCD_WIDTH: usize = 800;
 pub const LCD_HEIGHT: usize = 480;
@@ -129,8 +127,14 @@ pub const PCM_CHANNELS: u16 = 1;
 /// `Board` model, which already knows which it is.
 pub struct Host {
     speaker: std::sync::Arc<parts::audio::host::PcmRing<131072>>,
-    pub board: Board,
+    /// Heap-resident from `Board::new` on (see its doc comment); kept
+    /// boxed so a `Host` stays a few words and can itself be returned,
+    /// moved and dropped on a default-sized thread.
+    pub board: Box<Board>,
     mem: Memory,
+    /// When the live receiver's housekeeping is next due (rf_iq).
+    rf_tick_at: u64,
+    rf_frame: Vec<u8>,
     /// The most recent access no Board model answered, (address, write),
     /// for a caller that wants to report it; never sticky and never
     /// fatal. `radios/ic7610/examples/firmware_host.rs`'s `model_read`/
@@ -151,9 +155,12 @@ pub struct Host {
 /// for as long as the `Host` lives. `cs2` is the one allocation shared
 /// with this `Host`'s peer; `high` may be shared too or left separate (SUB
 /// does not use it). `eeprom` is Main's 16 KiB image, ignored for
-/// `display`. `front_profile`, Main only: the private Front CPU profile
-/// beside the firmware.
-#[allow(clippy::too_many_arguments)]
+/// `display`.
+///
+/// Main's Front CPU runs its own program, found in Main's flash image
+/// (`lzss::front_program`): keys, knobs and touch all go through it. A
+/// flash image without the program (a test's blank one) leaves the panel
+/// unconfigured, every control unsupported.
 pub fn new_host(
     ram: *mut u8,
     flash: *mut u8,
@@ -162,21 +169,20 @@ pub fn new_host(
     high: *mut u8,
     display: bool,
     eeprom: &[u8],
-    front_profile: Option<&[u8]>,
 ) -> Host {
     let mut board = if display {
         Board::new_display()
     } else {
         let mut b = Board::new(eeprom, 0, &[]);
         b.use_shared_cs2();
+        if !flash.is_null() {
+            let image = unsafe { slice::from_raw_parts(flash, FLASH.1) };
+            if let Ok(program) = crate::lzss::front_program(image) {
+                b.attach_front_cpu(&program);
+            }
+        }
         b
     };
-    if let Some(profile) = front_profile {
-        assert!(
-            board.configure_front_panel(profile),
-            "invalid Front CPU profile"
-        );
-    }
     let speaker = std::sync::Arc::new(parts::audio::host::PcmRing::new());
     if !display {
         board.parts.audio.set_host_speaker(speaker.clone());
@@ -186,8 +192,23 @@ pub fn new_host(
         speaker,
         board,
         mem: Memory { ram, flash, ext, cs2, high },
+        rf_tick_at: 0,
+        rf_frame: Vec::new(),
         last_bad_access: None,
     }
+}
+
+/// The RF FPGA's version record ("d.dd"), which Main checks at power-on:
+/// the release's own, from its update (`rf_version`'s module comment).
+/// Main only; false, and nothing changed, for anything but "d.dd".
+pub fn set_rf_version(h: &mut Host, version: &str) -> bool {
+    h.board.parts.rf_version.set_identity(version)
+}
+
+/// Main's EEPROM as the guest has left it (`EEPROM_BYTES`), for a host
+/// that keeps it between runs. SUB's board has none; it reads Main's.
+pub fn eeprom(h: &Host) -> &[u8] {
+    h.board.parts.eeprom.contents()
 }
 
 pub fn read(h: &mut Host, ns: u64, addr: u32, size: u8) -> u32 {
@@ -228,6 +249,15 @@ pub fn next_event_ns(h: &Host) -> u64 {
 pub fn irq(h: &Host) -> bool {
     h.board.irq_line()
 }
+/// Whether a WFI in software standby (STBCR1.STBY) has been ended by an
+/// IRQn pin flag the GIC does not pass on (`armhost::Machine::standby_wake`).
+pub fn standby_wake(h: &Host) -> bool {
+    h.board.soc.dev.cpg.software_standby() && h.board.soc.dev.extirq.standby_wake()
+}
+/// Whether Main's Front CPU is the real program (false: the imitation).
+pub fn front_cpu_running(h: &Host) -> bool {
+    h.board.front_cpu().is_some()
+}
 
 /// Every front-panel key, encoder or touch, by `parts::fpctl`'s ids - Main
 /// only; `Board::panel()` on the display Board supports nothing.
@@ -243,12 +273,95 @@ pub fn panel_touch(h: &mut Host, ns: u64, at: Option<(i32, i32)>) {
     h.board.panel().touch(ns, at);
     h.board.apply_lines(&Ctx { now_ns: ns }, &mut h.mem);
 }
+/// Pot `id` set to `value` (0..255), as fpctl's `pot` does: the 3D panel's
+/// AF and RF/SQL knobs, which have no other way in.
+pub fn panel_pot(h: &mut Host, ns: u64, id: usize, value: u8) {
+    h.board.panel().pot(ns, id, value);
+    h.board.apply_lines(&Ctx { now_ns: ns }, &mut h.mem);
+}
+/// Pot `id` as the radio has it, so the panel draws a knob where it is and
+/// a drag starts from there; None if the radio does not say.
+pub fn panel_pot_value(h: &mut Host, id: usize) -> Option<u8> {
+    h.board.panel().pot_value(id)
+}
+/// The firmware's panel lamps (TX/RX and the like), for the panel's LEDs.
+pub fn panel_leds(h: &mut Host) -> radio3d::leds::Leds {
+    h.board.panel().leds()
+}
 
+/// The [REMOTE] jack's CI-V wire (SCIF3), as the Pi's TCP 7300 serves it.
 pub fn civ_feed(h: &mut Host, frame: &[u8]) -> usize {
     h.board.civ_feed(frame)
 }
 pub fn civ_take(h: &mut Host) -> Option<u8> {
     h.board.civ_take()
+}
+/// The USB CI-V port (SCIF6 when the firmware's "CI-V USB Port" is
+/// Unlink, the [REMOTE] wire when Link; notes/ic7610-serial.md), which is
+/// the COM port a PC sees on a real 7610 and the Pi's TCP 7309. Every
+/// byte back is the firmware's own UART output.
+pub fn usb_civ_feed(h: &mut Host, frame: &[u8]) -> usize {
+    h.board.serial_feed(crate::serial::Port::Usb, frame)
+}
+pub fn usb_civ_take(h: &mut Host) -> Option<u8> {
+    h.board.serial_take(crate::serial::Port::Usb)
+}
+
+/// Main's Ethernet, serviced as ic9700::pchost::lan_service does it (see
+/// there): `lan::Cable` answers the firmware's DHCP and ARP and turns its
+/// UDP into `udpframe`s in two rings whose host sockets the app owns. The
+/// firmware's own server speaks RS-BA1; nothing here does. `up` is the
+/// cable plugged in; `budget` bounds the frames moved each way per call.
+#[cfg(feature = "ethernet")]
+pub fn lan_service<const N: usize>(
+    h: &mut Host,
+    cable: &mut crate::lan::Cable,
+    up: bool,
+    from_guest: &hv_core::bytering::ByteRing<N>,
+    to_guest: &hv_core::bytering::ByteRing<N>,
+    budget: usize,
+) {
+    use hv_core::udpframe::{self, Header};
+    h.board.lan_link(up);
+    if up {
+        cable.bind(from_guest);
+    }
+    let mut frame = [0; rza1::ether::FRAME_MAX];
+    let mut reply = [0; rza1::ether::FRAME_MAX];
+    for _ in 0..budget {
+        let n = h.board.lan_take(&mut frame);
+        if n == 0 {
+            break;
+        }
+        if !up {
+            continue;
+        }
+        let k = cable.from_guest(&frame[..n], from_guest, &mut reply);
+        if k > 0 {
+            h.board.lan_feed(&reply[..k], &mut h.mem);
+        }
+    }
+    let mut datagram = [0; udpframe::MAX_DATA];
+    for _ in 0..budget {
+        if to_guest.len() < udpframe::HEADER {
+            break;
+        }
+        let mut head = [0; udpframe::HEADER];
+        to_guest.pop(&mut head);
+        let Some(head) = Header::decode(&head) else {
+            // A ring out of step cannot be resynchronised; start again.
+            to_guest.clear();
+            break;
+        };
+        let n = head.len as usize;
+        if to_guest.pop(&mut datagram[..n]) != n || !up {
+            continue;
+        }
+        let k = cable.to_guest(head, &datagram[..n], &mut frame);
+        if k > 0 {
+            h.board.lan_feed(&frame[..k], &mut h.mem);
+        }
+    }
 }
 
 /// Composite the display Board's VDC5 scanout the way the real panel would
@@ -312,7 +425,7 @@ mod speaker_tests {
         let mut ext = alloc::vec![0; EXT.1];
         let mut cs2 = alloc::vec![0; CS2.1];
         let mut h = new_host(ram.as_mut_ptr(), flash.as_mut_ptr(), ext.as_mut_ptr(),
-            cs2.as_mut_ptr(), core::ptr::null_mut(), false, &[], None);
+            cs2.as_mut_ptr(), core::ptr::null_mut(), false, &[]);
         h.board.parts.audio.controls(0, false, [255, 0]);
         // External DSP is behavioral: its output enters feed(), not an ARM
         // store to a codec. TX registers are counted/discarded by this model.
@@ -335,5 +448,79 @@ mod speaker_tests {
         let weak = std::sync::Arc::downgrade(&h.speaker);
         drop(h);
         assert!(weak.upgrade().is_none());
+    }
+}
+
+// ---- a receiver on the PC (apps/emulator's Receiver panel) ---------------
+//
+// The 7610 already takes wideband I/Q: receive::Link's RF I frame, with a
+// chain per receiver tuned from Main's own VFO records. So the PC's samples
+// go in as exactly those frames, addressed to both receivers (either may be
+// inside the source's band), through rf_feed. Call on Main's Host.
+
+fn rf_send(h: &mut Host, ns: u64) {
+    let ctx = Ctx { now_ns: ns };
+    if !h.board.rf_connected() {
+        h.board.rf_connect();
+    }
+    let frame = core::mem::take(&mut h.rf_frame);
+    h.board.rf_feed(&ctx, &frame, &mut h.mem);
+    h.rf_frame = frame;
+    h.rf_frame.clear();
+    // Link's housekeeping (staleness, the scope's publication) wants
+    // calling about every 100 ms; what it writes back is for rf_bridge.py.
+    if ns >= h.rf_tick_at {
+        h.rf_tick_at = ns + 100_000_000;
+        h.board.rf_tick(&ctx, &mut h.mem, true);
+    }
+    while h.board.rf_out_take().is_some() {}
+}
+
+fn rf_header(out: &mut Vec<u8>, typ: u8, len: usize) {
+    out.extend_from_slice(&[b'R', b'F', typ, 0]);
+    out.extend_from_slice(&(len as u32).to_le_bytes());
+}
+
+/// One slice of I/Q from the PC's receiver. The 7610's chains tune
+/// themselves from Main's VFOs, so the dial and mode in `slice` are not
+/// needed here; the scope is always drawn from the samples.
+pub fn rf_iq(h: &mut Host, slice: &parts::iq::Slice, iq: &[[i16; 2]]) {
+    h.board.rf_full_scale(slice.full_scale_dbm10);
+    h.board.rf_dial(Some((slice.dial_hz, slice.mode)));
+    h.board.rf_sweeps(slice.sweeps);
+    // Frames stay well under rflink::MAX_PAYLOAD.
+    for part in iq.chunks(4096) {
+        let f = &mut h.rf_frame;
+        rf_header(f, b'I', 12 + part.len() * 4);
+        f.extend_from_slice(&slice.rate.to_le_bytes());
+        f.extend_from_slice(&(slice.centre_hz as f64).to_le_bytes());
+        for &[i, q] in part {
+            f.extend_from_slice(&i.to_le_bytes());
+            f.extend_from_slice(&q.to_le_bytes());
+        }
+    }
+    rf_send(h, slice.now_ns);
+}
+
+/// A row of the receiver's own waterfall for the selected receiver's
+/// scope (see ic705::pchost::rf_spectrum).
+pub fn rf_spectrum(h: &mut Host, ns: u64, start_hz: f64, bin_hz: f64, floor_dbm10: i32, dbm10: &[i16]) {
+    let f = &mut h.rf_frame;
+    rf_header(f, b'R', 8);
+    f.extend_from_slice(&(floor_dbm10 as f64 / 10.0).to_le_bytes());
+    rf_header(f, b'S', 20 + dbm10.len() * 2);
+    f.extend_from_slice(&start_hz.to_le_bytes());
+    f.extend_from_slice(&bin_hz.to_le_bytes());
+    f.extend_from_slice(&(dbm10.len() as u32).to_le_bytes());
+    for v in dbm10 {
+        f.extend_from_slice(&v.to_le_bytes());
+    }
+    rf_send(h, ns);
+}
+
+/// The receiver went: back to the radio's own signals.
+pub fn rf_off(h: &mut Host) {
+    if h.board.rf_connected() {
+        h.board.rf_disconnect();
     }
 }

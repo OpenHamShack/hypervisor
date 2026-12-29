@@ -83,13 +83,18 @@ mod tests {
         let mut received = 0;
         let mut out = [0; 7];
         loop {
+            // Read "finished" before popping: checked after, a pop that came
+            // up empty just before the writer's last pushes would end the
+            // loop with up to N samples still queued (seen as 29968 of 30000
+            // under a loaded parallel test run).
+            let finished = writer.is_finished();
             let n = r.pop(&mut out);
             for &v in &out[..n] {
                 assert!(v > previous);
                 previous = v;
                 received += 1;
             }
-            if writer.is_finished() && n == 0 {
+            if finished && n == 0 {
                 break;
             }
         }

@@ -1,0 +1,16 @@
+# Turns an official Icom firmware update (.dat) into the images the PC
+# emulator boots: each radio's flat main flash and whatever sits beside it.
+# No dependencies, no firmware bytes: every input is the user's own file.
+# The update's two coding stages are ported from SQ6EMM's MIT decoder
+# (src/sq6emm.rs carries its notice; LICENSES/SQ6EMM-MIT.txt).
+[package]
+name = "icomfw"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[features]
+# `icomfw::synthetic`: made-up update files for a dependent's tests.
+synthetic = []

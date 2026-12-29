@@ -53,7 +53,7 @@ impl GuestMem for Memory {
     }
 }
 pub(crate) struct Host {
-    board: Board,
+    board: ic7610::board::Made<Board>,
     mmio_capture: bool,
     mmio_tail: VecDeque<(u64, bool, u32, u8, u32)>,
     front_first: Vec<(u64, bool, u32, u8, u32)>,
@@ -87,6 +87,16 @@ impl rza1::sdcard::BlockDevice for HostCard {
     }
 }
 
+/// The RF FPGA's version record, "d.dd": the release's own, which a
+/// harness reads from the update it runs (rf_version.rs). Without it the
+/// FPGA answers erased digits and Main reports the wrong FPGA version.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn model_rf_version(h: *mut Host, text: *const u8, len: usize) -> bool {
+    let h = unsafe { &mut *h };
+    let Ok(text) = core::str::from_utf8(unsafe { slice::from_raw_parts(text, len) }) else { return false; };
+    h.board.parts.rf_version.set_identity(text)
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn model_sd_open(h: *mut Host, path: *const u8, len: usize) -> bool {
     let h = unsafe { &mut *h };
@@ -113,7 +123,12 @@ unsafe extern "C" fn model_sd_writes(h: *mut Host) -> u64 {
     unsafe { &*h }.sd.as_ref().map_or(0, |card| card.writes)
 }
 
-fn configured_board(image: &[u8], speaker: &'static hv_core::pcm::Ring<65536>) -> Board {
+/// Main's Front CPU: a private behavioural profile if one is given (the
+/// older harnesses' front-panel.bin), otherwise, in a `pchost` build, the
+/// Front CPU's own program from the Main flash at `flash` (16 MiB, or
+/// null), run on the RX210 model as the PC emulator does. A `dual`-only
+/// build with no profile has no Front CPU, and Main stops at its check.
+fn configured_board(image: &[u8], speaker: &'static hv_core::pcm::Ring<65536>, flash: *const u8) -> ic7610::board::Made<Board> {
     let mut board = Board::new(image, 0, &[]);
     board.set_speaker(speaker);
     let profile = std::env::var_os("ICOM7610_FRONT_PROFILE").map(std::path::PathBuf::from)
@@ -124,14 +139,24 @@ fn configured_board(image: &[u8], speaker: &'static hv_core::pcm::Ring<65536>) -
     if let Some(path) = profile {
         let bytes = std::fs::read(path).expect("read private Front CPU profile");
         assert!(board.configure_front_panel(&bytes), "invalid Front CPU profile");
+        return board;
     }
+    #[cfg(feature = "pchost")]
+    if !flash.is_null() {
+        let image = unsafe { slice::from_raw_parts(flash, ic7610::pchost::FLASH.1) };
+        if let Ok(program) = ic7610::lzss::front_program(image) {
+            board.attach_front_cpu(&program);
+        }
+    }
+    #[cfg(not(feature = "pchost"))]
+    let _ = flash;
     board
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn model_new(ram: *mut u8, flash: *mut u8, ext: *mut u8) -> *mut Host {
     let speaker = Box::leak(Box::new(hv_core::pcm::Ring::new()));
-    let board = configured_board(&[], speaker);
+    let board = configured_board(&[], speaker, flash);
     Box::into_raw(Box::new(Host {
         board,
         mmio_capture: std::env::var_os("ICOM7610_MMIO_CAPTURE").is_some(),
@@ -260,7 +285,7 @@ unsafe extern "C" fn model_stat(h: *mut Host, which: u32) -> u64 {
         0 => b.stats.cs2_ready_reads,
         1 => b.stats.cs2_handshake_writes,
         2 => b.stats.paint_requests,
-        3 => b.stats.commands,
+        3 => b.parts.rf_scope.writes,
         4 => b.parts.rf_version.queries,
         5 => b.parts.rf_version.first_query as u64,
         6 => b.parts.rf_version.first_reply as u64,
@@ -407,7 +432,7 @@ unsafe extern "C" fn model_eeprom(h: *mut Host, out: *mut u8, len: usize) -> usi
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn model_restore(h: *mut Host, data: *const u8, len: usize) {
     let h = unsafe { &mut *h };
-    h.board = configured_board(unsafe { slice::from_raw_parts(data, len) }, h.speaker);
+    h.board = configured_board(unsafe { slice::from_raw_parts(data, len) }, h.speaker, h.mem.flash);
     if let Some(card) = h.sd.as_mut() {
         h.board.soc.dev.sdhi0.insert(unsafe { &mut *(&mut **card as *mut HostCard) });
     }

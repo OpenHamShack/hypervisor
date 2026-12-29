@@ -234,6 +234,18 @@ impl Rf {
         }
     }
 
+    /// The firmware's S0/S9/S9+60 points as it holds them now: its own
+    /// from the EEPROM, or ours where it had none. The level goes through
+    /// these on the IARU scale, so the meter reads the same S for the same
+    /// dBm as the other radios; through the fixed 8 x (dBm + 140) alone it
+    /// read 30 dB high on 1.42, whose own points are not the seeded ones.
+    fn smeter_points(&self, mem: &mut dyn GuestMem) -> Option<[u16; 3]> {
+        let mut b = [0u8; 6];
+        mem.read(self.smeter_cal?, &mut b).ok()?;
+        let p: [u16; 3] = core::array::from_fn(|i| u16::from_le_bytes([b[2 * i], b[2 * i + 1]]));
+        (p[0] < p[1] && p[1] < p[2] && p[2] <= 1023).then_some(p)
+    }
+
     fn seed_smeter_cal(&mut self, mem: &mut dyn GuestMem) {
         let Some(addr) = self.smeter_cal else { return };
         let mut cur = [0u8; 6];
@@ -342,8 +354,11 @@ impl Rf {
             }
             b'L' if n >= 4 => {
                 self.level_dbm10 = u32_le(&self.small) as i32;
-                Receive { fpga, dsp }.level(self.level_dbm10);
                 self.go_live(now, mem);
+                match self.smeter_points(mem) {
+                    Some(points) => dsp.rf_level(parts::iq::s_meter_raw(self.level_dbm10, points).into()),
+                    None => Receive { fpga, dsp }.level(self.level_dbm10),
+                }
             }
             b'V' if n >= 8 => {
                 let Some(hz) = parts::rflink::frequency_hz(f64_le(&self.small))
@@ -489,6 +504,20 @@ mod tests {
         g.ram.bytes[0xee04] = 0x55;
         g.feed(0, &frame(b'L', &(-1000i32).to_le_bytes()));
         assert_eq!(&g.ram.bytes[0xee04..0xee0a], [0x55, 0, 0, 0, 0, 0]);
+    }
+
+    /// A release's own points (S0 60, S9 222, S9+60 780) are where the
+    /// level lands: S9 at -73 dBm and S9+60 at -13, whatever the points.
+    #[test]
+    fn the_level_goes_through_the_firmwares_own_points() {
+        let mut g = Rig::new();
+        g.ram.bytes[0xee04..0xee0a].copy_from_slice(&[60, 0, 222, 0, 0x0c, 3]);
+        g.feed(0, &frame(b'L', &(-730i32).to_le_bytes()));
+        assert_eq!(g.dsp.level, Some(222));
+        g.feed(0, &frame(b'L', &(-130i32).to_le_bytes()));
+        assert_eq!(g.dsp.level, Some(780));
+        g.feed(0, &frame(b'L', &(-1270i32).to_le_bytes()));
+        assert_eq!(g.dsp.level, Some(60));
     }
 
     #[test]

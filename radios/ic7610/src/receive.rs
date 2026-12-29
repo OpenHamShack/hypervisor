@@ -11,6 +11,8 @@ use parts::{
 };
 pub const CALIBRATION: Calibration = Calibration::RELATIVE;
 pub const BINS: usize = 689;
+/// A scope row's count 0, in dBFS x 10: -140 dBm on CALIBRATION.
+const FLOOR_DBFS10: i16 = -1100;
 pub const MAILBOX_BYTES: usize = 0x10000;
 
 fn byte(mem: &mut dyn GuestMem, addr: u32) -> u8 {
@@ -22,9 +24,24 @@ fn put(mem: &mut dyn GuestMem, off: u32, bytes: &[u8]) {
     let _ = mem.write(CS2_BASE + off, bytes);
 }
 
-/// Relative -140..-30 dBm model scale. This is not antenna calibration.
+/// The meter's raw count (RF board level, 0..1023) for a level in tenths
+/// of dBm, on the IARU S-meter that the other three radios read too (S9 at
+/// -73 dBm, 6 dB an S-unit; parts::iq::s_meter_raw). The three points are
+/// where the firmware's own scale puts S0, S9 and S9+60 over CI-V 15 02,
+/// read off 1.45 by the emulator's meter test (receiver::firmware::
+/// meter_ic7610, METER_LEVELS, 29 Dec 2026): 0.554 CI-V steps a count up
+/// to S9 at count 219, 0.213 above. They come from the RF board's
+/// adjustment, which is the emulator's own and the same for every release.
+///
+/// Before that this was a straight line from -140 dBm (0) to -30 (1023),
+/// which read S9+43 for an S9 carrier: the firmware spends only a fifth of
+/// its counts below S9.
+/// The AF gain a release without 1.45's RAM layout plays at (Link::refresh):
+/// half of the 0..255 range.
+const FIXED_AF: u8 = 128;
+
 pub fn meter_raw(dbm10: i32) -> u16 {
-    ((dbm10.clamp(-1400, -300) + 1400) as u32 * 1023 / 1100) as u16
+    parts::iq::s_meter_raw(dbm10, [3, 219, 787])
 }
 // Board presents levels through RfVersion's class-1 SCIF replies. Main's
 // IRQ159 parser owns record +6/+41 and completion +40; foreground clears
@@ -40,7 +57,10 @@ pub struct Scope {
     pub published: u64,
     pub replaced: u64,
     pub enabled: bool,
-    /// Executing Main alone exports CS2 rows and metadata.
+    /// Main and SUB both run, so Main exports the scope to SUB itself and
+    /// the rows go to it the way the radio's do: from the RF FPGA, when
+    /// Main asks (`take`, rf_scope.rs). Otherwise (Main alone) `publish`
+    /// writes CS2's rows and metadata in Main's place.
     pub native: bool,
     /// Optional RF W usable passband, absolute mHz. RF I's rate remains the
     /// sampling rate, not a promise of flat response up to Nyquist.
@@ -64,13 +84,22 @@ impl Scope {
         if self.pending[rx] {
             self.replaced += 1;
         }
-        // Main 1.45 normalizes RF magnitudes to 0..200 (0x200a9c6c).
-        // D2 indexes TWO 201-entry tables directly: trace height at
-        // 0x201148a4 and waterfall colour at 0x2011496d. A generic 0..255
-        // row reads past both tables, folding strong signals into stairs.
-        // 200 counts cover 100 dB: 20 counts per native 10 dB division.
-        for (out, &v) in self.rows[rx].iter_mut().zip(row.magnitudes) {
-            *out = (u16::from(v) * 200 / 255) as u8;
+        // The RF FPGA's row: two counts a dB (Main's normaliser law, one
+        // count 0.5 dB) above the row's floor, -140 dBm, using the whole
+        // byte. Main subtracts its REF adjustment (20 counts at 0 dB) and
+        // clamps to 0..200, the size of D2's height and colour tables. A
+        // row capped at 200 here, as it once was, put the top at -40 dBm
+        // before REF: a broadcast station at S9+40 (the Edinburgh
+        // KiwiSDR's 810 kHz) was a flat top no REF setting could lower.
+        // Now it reaches -12.5 dBm and REF -10 dB shows it whole.
+        if row.dbfs10.len() >= BINS {
+            for (out, &v) in self.rows[rx].iter_mut().zip(row.dbfs10) {
+                *out = ((i32::from(v) - i32::from(row.floor_dbfs10)) / 5).clamp(0, 255) as u8;
+            }
+        } else {
+            for (out, &v) in self.rows[rx].iter_mut().zip(row.magnitudes) {
+                *out = (u16::from(v) * 200 / 255) as u8;
+            }
         }
         if let Some((lo, hi)) = self.coverage[rx] {
             for (k, out) in self.rows[rx].iter_mut().enumerate() {
@@ -82,7 +111,7 @@ impl Scope {
         self.pending[rx] = true;
     }
     pub fn publish(&mut self, mem: &mut dyn GuestMem) -> bool {
-        if self.native { return self.acquire(mem); }
+        if self.native { return false; }
         if !self.enabled || byte(mem, CS2_BASE + 0xb8) != 0 {
             return false;
         }
@@ -105,7 +134,9 @@ impl Scope {
             let _ = mem.read(0x202c_84e8 + r * 0x40 + 0x39, &mut metadata[3..]);
             put(mem, 0x36b + r * 8, &metadata);
         }
-        put(mem, 0xba, &self.rows[rx]);
+        // Main alone: D2 reads this as already normalised, and its tables
+        // stop at 200.
+        put(mem, 0xba, &self.rows[rx].map(|v| v.min(200)));
         let g = 0x2086_8d1c;
         let mut global = [0u8; 8];
         global[0] = byte(mem, g + 0x17e);
@@ -147,33 +178,17 @@ impl Scope {
         self.published += 1;
         true
     }
-    fn acquire(&mut self, mem: &mut dyn GuestMem) -> bool {
-        if !self.enabled { return false; }
-        let mut acquired = false;
-        for rx in 0..2 {
-            let record = 0x2086_6d74 + rx as u32 * 0x2c8;
-            if !self.pending[rx] || byte(mem, record + 0x38f) != 0 { continue; }
-            // Completed, normalized RF input (native receiver 0x200a95c0).
-            // Main 0x2007d560 imports it, builds its row banks and raises
-            // the scope dirty flag. Feeding the later CS2 export bank skips
-            // that notification: a steady meter can then freeze history.
-            // Main alone owns enables, HOLD, generations and CS2 export.
-            // We replace the completed RF acquisition, including its
-            // normalization (Main 1.45 0x200a9c6c). The live reference at
-            // +dc is 0..400; each five units add one half-dB count. Ignoring
-            // it made REF changes ineffective in both trace and waterfall.
-            let mut reference = [0; 2];
-            if mem.read(record + 0xdc, &mut reference).is_err() { continue; }
-            let gain = (u16::from_le_bytes(reference).min(400) / 5) as i16 - 80;
-            let row = self.rows[rx].map(|v| (i16::from(v) + gain).clamp(0, 200) as u8);
-            if mem.write(record + 0xde, &row).is_err() { continue; }
-            core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-            if mem.write(record + 0x38f, &[1]).is_err() { continue; }
-            self.pending[rx] = false;
-            self.published += 1;
-            acquired = true;
+    /// The receiver's finished row, for the RF FPGA to hand Main when it
+    /// asks (rf_scope.rs). Only with `native`: Main then exports the scope
+    /// to SUB itself. Main applies the reference level and the 0..200
+    /// clamp to what it reads, so the row goes as it is.
+    pub fn take(&mut self, rx: usize) -> Option<&[u8; BINS]> {
+        if !self.native || !self.enabled || !self.pending[rx] {
+            return None;
         }
-        acquired
+        self.pending[rx] = false;
+        self.published += 1;
+        Some(&self.rows[rx])
     }
     fn off(&mut self) {
         self.pending = [false; 2];
@@ -192,6 +207,14 @@ pub struct Receive<'a> {
     pub audio: &'a mut Audio,
     pub mem: &'a mut dyn GuestMem,
     pub rx: usize,
+    /// Tenths of a dB the source's samples stand above CALIBRATION
+    /// (`Link::set_full_scale`).
+    pub shift: i32,
+    /// The I/Q chains' own sweeps go to the scope (`Link::set_sweeps`).
+    pub sweeps: bool,
+    /// What `rx` is tuned to, as Link worked it out (`tuning_for`), for a
+    /// spectrum frame to pick its window out of.
+    pub tuning: Option<Tuning>,
 }
 impl RfSink for Receive<'_> {
     fn audio(&mut self, rate: u32, pcm: &[i16]) {
@@ -212,25 +235,23 @@ impl RfSink for Receive<'_> {
         }
         let span = step * levels.len() as i64 / 1000;
         let centre = (start + step * (levels.len() as i64 / 2)) / 1000;
-        let view = settings::tuning(self.mem, self.rx, span.max(1) as u32)
-            .map_or(ScopeConfig::new(centre, span.max(1) as u32), |t| t.scope);
+        let view = self.tuning.map_or(ScopeConfig::new(centre, span.max(1) as u32), |t| t.scope);
         let left = view.centre_hz * 1000 - view.span_hz as i64 * 500;
         let width = (view.span_hz as i64 * 1000 / BINS as i64).max(1);
-        let mut mags = [0; BINS];
-        for (k, out) in mags.iter_mut().enumerate() {
+        let mut dbfs10 = [FLOOR_DBFS10; BINS];
+        for (k, out) in dbfs10.iter_mut().enumerate() {
             let f = left + k as i64 * width;
             let n = (f - start).div_euclid(step);
             if (0..levels.len() as i64).contains(&n) {
-                let dbfs = levels[n as usize] as i32 - CALIBRATION.offset_db10;
-                *out = ((dbfs + 1100).clamp(0, 1000) * 255 / 1000) as u8;
+                *out = (levels[n as usize] as i32 - CALIBRATION.offset_db10).clamp(-32768, 32767) as i16;
             }
         }
         let row = ScopeRow {
             start_mhz: left,
             bin_mhz: width,
-            dbfs10: &[],
-            magnitudes: &mags,
-            floor_dbfs10: -1100,
+            dbfs10: &dbfs10,
+            magnitudes: &[],
+            floor_dbfs10: FLOOR_DBFS10,
             in_range: left >= start
                 && left + BINS as i64 * width <= start + levels.len() as i64 * step,
         };
@@ -239,9 +260,12 @@ impl RfSink for Receive<'_> {
 }
 impl Adapter for Receive<'_> {
     fn calibration(&self) -> Calibration {
-        CALIBRATION
+        Calibration { offset_db10: CALIBRATION.offset_db10 + self.shift }
     }
     fn scope_row(&mut self, _: u64, row: &ScopeRow<'_>) {
+        if !self.sweeps {
+            return;
+        }
         self.scope.row(self.rx, row);
     }
 }
@@ -267,7 +291,7 @@ pub struct Diagnostic {
 
 
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
-#[cfg_attr(feature = "snapshot", snapshot(version = 2))]
+#[cfg_attr(feature = "snapshot", snapshot(version = 5))]
 pub struct Link {
     sessions: u64,
     bytes: u64,
@@ -291,6 +315,25 @@ pub struct Link {
     report_published: u64,
     pub bad: u64,
     input: Signal,
+    /// Tenths of a dB the source's samples stand above CALIBRATION, for a
+    /// source that knows its level (the PC emulator's Receiver).
+    shift: i32,
+    /// The radio's dial and mode as its own CI-V reports them, when the
+    /// host reads them (the PC emulator: `set_dial`); None on the Pi.
+    dial: Option<(i64, Mode)>,
+    /// Main's RAM has been seen to hold 1.45's receive layout: a VFO
+    /// record there matched the dial. See `ram_ok`.
+    ram_known: bool,
+    /// Whether the I/Q chains draw the scope. False while the receiver
+    /// sends its own waterfall (a KiwiSDR's, 100 kHz where its I/Q is
+    /// 12 kHz): the two pictures would otherwise take turns on the one
+    /// scope, as parts::iq::Outside says for the other radios.
+    sweeps: bool,
+    /// Each receiver's sweep window as Main last wrote it to the RF FPGA
+    /// (rf_scope.rs `window`): offset from the dial and full width, in Hz.
+    /// With `scope.native` this is the window a sweep covers, in every
+    /// release; settings.rs's 1.45 geometry is for Main alone.
+    window: [Option<(i64, u32)>; 2],
 }
 impl Link {
     pub const fn new() -> Self {
@@ -315,7 +358,72 @@ impl Link {
             report_published: 0,
             bad: 0,
             input: Signal::new(),
+            shift: 0,
+            dial: None,
+            ram_known: false,
+            sweeps: true,
+            window: [None; 2],
         }
+    }
+    /// The radio's own dial and mode, read over its CI-V (the PC emulator
+    /// does, for every radio). With it the receiver tunes in any release.
+    pub fn set_sweeps(&mut self, on: bool) {
+        self.sweeps = on;
+    }
+    pub fn set_dial(&mut self, dial: Option<(i64, Mode)>) {
+        self.dial = dial.filter(|&(hz, _)| hz > 0);
+    }
+    /// Whether Main's RAM may be read and written at the addresses this
+    /// module knows (settings.rs, Scope), which are 1.45's. Another release
+    /// keeps other variables there: reading them tuned the receiver to
+    /// nonsense on 1.03 and 1.30 (the meter never moved), and writing the
+    /// scope's completed row there would corrupt them. A VFO record that
+    /// matches the dial CI-V reports is the evidence, latched once seen
+    /// (a CI-V read lags a retune for a moment). Without a dial (the Pi,
+    /// which only runs 1.45) the layout is assumed, as it always was.
+    /// Release-independent tuning comes from the dial instead
+    /// (`tuning_for`), as commit 87107260 did for CI-V addressing.
+    fn ram_ok(&mut self, mem: &mut dyn GuestMem) -> bool {
+        let Some((hz, _)) = self.dial else { return true };
+        if !self.ram_known {
+            self.ram_known = (0..2).any(|rx| settings::tuning(mem, rx, 5000).is_some_and(|t| t.hz == hz));
+        }
+        self.ram_known
+    }
+    /// What `rx` is tuned to: Main's own VFO records where the layout is
+    /// known, otherwise MAIN on the CI-V dial with the scope centred on it
+    /// (SUB is then not followed: CI-V names only the selected receiver).
+    fn tuning_for(&mut self, mem: &mut dyn GuestMem, rx: usize, span: u32) -> Option<Tuning> {
+        let tuning = if self.ram_ok(mem) {
+            settings::tuning(mem, rx, span)?
+        } else {
+            let (hz, mode) = self.dial?;
+            if rx != 0 {
+                return None;
+            }
+            Tuning { hz, mode, scope: ScopeConfig::new(hz, span) }
+        };
+        match self.window[rx] {
+            Some((offset, width)) if self.scope.native => {
+                Some(Tuning { scope: ScopeConfig::new(tuning.hz + offset, width), ..tuning })
+            }
+            _ => Some(tuning),
+        }
+    }
+    /// The window Main wrote to the RF FPGA for `rx` (rf_scope.rs), which
+    /// the receiver's sweeps then cover when Main asks for them itself.
+    pub fn set_window(&mut self, rx: usize, window: Option<(i64, u32)>) {
+        self.window[rx] = window;
+    }
+    /// dBm x 10 at the source of a full-scale sample, if it knows; the
+    /// meter and the scope then read the source's dBm rather than
+    /// CALIBRATION's relative scale (parts::iq::outside, "Level").
+    pub fn set_full_scale(&mut self, dbm10: Option<i32>) {
+        self.shift = dbm10.map_or(0, |fs| fs - CALIBRATION.offset_db10);
+    }
+    /// `tuning` for this source's level: the scope's window moved with it.
+    fn level(&self, tuning: Tuning) -> Tuning {
+        Tuning { scope: tuning.scope.shifted(self.shift), ..tuning }
     }
     pub fn connect(&mut self) {
         self.sessions += 1;
@@ -337,6 +445,9 @@ impl Link {
             audio,
             mem,
             rx: 0,
+            shift: self.shift,
+            sweeps: self.sweeps,
+            tuning: self.tuning[0],
         });
         self.off(mem, audio);
         self.hlen = 0;
@@ -352,6 +463,9 @@ impl Link {
             audio,
             mem,
             rx: 0,
+            shift: self.shift,
+            sweeps: self.sweeps,
+            tuning: self.tuning[0],
         }
         .off();
     }
@@ -359,25 +473,33 @@ impl Link {
         self.legacy.out_take()
     }
     pub fn refresh(&mut self, mem: &mut dyn GuestMem, audio: &mut Audio) {
-        let (selected, dual, mut af) = settings::audio_controls(mem);
+        let ram = self.ram_ok(mem);
+        // Without 1.45's layout, MAIN alone at a fixed mid gain: the AF
+        // knob's accepted value lives in RAM we cannot place.
+        let (selected, dual, mut af) = if ram { settings::audio_controls(mem) } else { (0, false, [FIXED_AF, 0]) };
         for rx in 0..2 {
             let span = self.source[rx].map_or(5000, |(r, _)| r.min(50_000));
-            self.tuning[rx] = settings::tuning(mem, rx, span);
+            self.tuning[rx] = self.tuning_for(mem, rx, span);
             let supported = self.tuning[rx].is_some_and(|t| t.mode != Mode::Unsupported);
             if !supported { af[rx] = 0; }
             // A cleared/invalid VFO must not leave its previous demodulator
             // running. Keep RF scope acquisition alive while silencing AF
             // and flooring the measurement input until Main restores it.
-            if let (Some(chain), Some((_, centre))) = (&mut self.chains[rx], self.source[rx]) {
-                chain.configure(self.tuning[rx].unwrap_or(Tuning {
+            if let Some((_, centre)) = self.source[rx] {
+                let tuning = self.level(self.tuning[rx].unwrap_or(Tuning {
                     hz: centre,
                     mode: Mode::Unsupported,
                     scope: ScopeConfig::new(centre, span),
                 }));
+                if let Some(chain) = &mut self.chains[rx] {
+                    chain.configure(tuning);
+                }
             }
         }
         audio.controls(selected, dual, af);
-        audio.usb_controls(settings::usb_af(mem, dual));
+        if ram {
+            audio.usb_controls(settings::usb_af(mem, dual));
+        }
     }
     fn source(&mut self, mem: &mut dyn GuestMem, audio: &mut Audio) -> bool {
         let rate = u32::from_le_bytes(self.prefix[..4].try_into().unwrap());
@@ -407,10 +529,11 @@ impl Link {
                 self.chains[rx] = Some(Chain::new(rate, centre));
             }
             audio.start_rx(rx);
-            self.tuning[rx] = settings::tuning(mem, rx, rate.min(50_000));
-            if let (Some(chain), Some(tuning)) = (&mut self.chains[rx], self.tuning[rx]) {
-                chain.configure(tuning);
-            }
+            self.tuning[rx] = self.tuning_for(mem, rx, rate.min(50_000));
+            if let Some(tuning) = self.tuning[rx].map(|t| self.level(t))
+                && let Some(chain) = &mut self.chains[rx] {
+                    chain.configure(tuning);
+                }
         }
         true
     }
@@ -456,6 +579,9 @@ impl Link {
                             audio,
                             mem,
                             rx,
+                            shift: self.shift,
+                            sweeps: self.sweeps,
+                            tuning: self.tuning[rx],
                         },
                     );
                 }
@@ -508,6 +634,9 @@ impl Link {
                                             audio,
                                             mem,
                                             rx,
+                                            shift: self.shift,
+                                            sweeps: self.sweeps,
+                                            tuning: self.tuning[rx],
                                         },
                                     );
                                 }
@@ -532,6 +661,9 @@ impl Link {
                         audio,
                         mem,
                         rx,
+                        shift: self.shift,
+                        sweeps: self.sweeps,
+                        tuning: self.tuning[rx],
                     },
                 );
             }
@@ -565,6 +697,9 @@ impl Link {
                                     audio,
                                     mem,
                                     rx,
+                                    shift: self.shift,
+                                    sweeps: self.sweeps,
+                                    tuning: self.tuning[rx],
                                 });
                             }
                         }
@@ -574,7 +709,9 @@ impl Link {
                     }
                 }
                 self.hlen = 0;
-                self.scope.publish(mem);
+                if self.ram_ok(mem) {
+                    self.scope.publish(mem);
+                }
             }
         }
     }
@@ -595,7 +732,7 @@ impl Link {
                 Ok(())
             }
         }
-        let (selected, dual, _) = settings::audio_controls(mem);
+        let (selected, dual, _) = if self.ram_ok(mem) { settings::audio_controls(mem) } else { (0, false, [0; 2]) };
         for rx in 0..2 {
             let mut line = Line {
                 bytes: [0; 192],
@@ -644,7 +781,9 @@ impl Link {
             self.report_ns = now;
             self.report(mem);
         }
-        self.scope.publish(mem);
+        if self.ram_ok(mem) {
+            self.scope.publish(mem);
+        }
         let rx = audio.selected;
         let sweeps = self.scope.published.saturating_sub(self.report_published);
         self.legacy.tick(
@@ -655,6 +794,9 @@ impl Link {
                 audio,
                 mem,
                 rx,
+                shift: self.shift,
+                sweeps: self.sweeps,
+                tuning: self.tuning[rx],
             },
             listening,
             sweeps,

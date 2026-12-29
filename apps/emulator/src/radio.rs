@@ -53,6 +53,17 @@ impl Model {
             Model::Ic7610 => "IC-7610",
         }
     }
+    /// The radio's default CI-V address, which the emulator's own reads
+    /// (interfaces::ask) are sent to. A user who changes it in the radio's
+    /// menu loses the Receiver's tuning until it is changed back.
+    pub fn civ(self) -> u8 {
+        match self {
+            Model::Ic705 => 0xa4,
+            Model::Ic7300 => 0x94,
+            Model::Ic9700 => 0xa2,
+            Model::Ic7610 => 0x98,
+        }
+    }
     /// Whether the worker must step two CPUs cooperatively (`crate::ic7610`)
     /// rather than one (`Loaded`/`new_engine` below).
     pub fn is_dual(self) -> bool {
@@ -96,18 +107,15 @@ impl Model {
             Model::Ic7610 => ic7610::pchost::FLASH.1,
         }
     }
-    /// What the firmware field asks for.
+    /// What the firmware field asks for: Icom's update as downloaded. The
+    /// developer route (a flat flash and its companions,
+    /// apps/emulator/README.md) is still accepted but not advertised here.
     pub fn flash_hint(self) -> &'static str {
         match self {
-            Model::Ic705 => "16 MiB flat main flash, fpga-flash.bin beside it",
-            Model::Ic7300 => "8 MiB flat main flash, eeprom.img (16 KiB) beside it",
-            Model::Ic9700 => {
-                "16 MiB flat main flash, eeprom.img (256 KiB) or eebackup/seed/ beside it"
-            }
-            Model::Ic7610 => {
-                "16 MiB flat Main flash, with sub-program.bin, sub-flash.bin, \
-                 eeprom.img (16 KiB), front-panel.bin and addresses.cfg beside it"
-            }
+            Model::Ic705 => "Icom's IC-705 firmware update: the .zip, or the .dat inside it",
+            Model::Ic7300 => "Icom's IC-7300 firmware update: the .zip, or the .dat inside it",
+            Model::Ic9700 => "Icom's IC-9700 firmware update: the .zip, or the .dat inside it",
+            Model::Ic7610 => "Icom's IC-7610 firmware update: the .zip, or the .dat inside it",
         }
     }
 }
@@ -123,6 +131,9 @@ pub struct Loaded {
     memories: Vec<(u32, Box<[u8]>)>,
     /// The IC-705's FPGA flash; the Board borrows it for its lifetime.
     _aux: Option<Box<[u8]>>,
+    /// The IC-9700's virtual cable and router (DHCP, ARP) on its Ethernet
+    /// port, one per power-on like the Board.
+    cable: Box<ic9700::lan::Cable>,
 }
 
 enum Host {
@@ -154,7 +165,10 @@ impl Loaded {
     /// Read the flash and whatever the radio needs beside it, and build the
     /// production Board over the result. Every input is the user's own; a
     /// missing or wrong-sized one is refused with what was expected.
-    pub fn open(model: Model, flash_path: &Path) -> Result<Loaded, String> {
+    /// `eeprom`: the app's kept EEPROM for an imported update
+    /// (crate::firmware), already the radio's size; `None` reads the
+    /// developer layout's file beside the flash instead.
+    pub fn open(model: Model, flash_path: &Path, eeprom: Option<Vec<u8>>) -> Result<Loaded, String> {
         let image = read(flash_path)?;
         if image.len() != model.flash_bytes() {
             return Err(format!(
@@ -166,16 +180,26 @@ impl Loaded {
                 sized_for(image.len())
             ));
         }
-        let companion = match model {
-            Model::Ic705 => {
+        let companion = match (model, eeprom) {
+            (Model::Ic705, kept) => {
                 let aux_path = flash_path.with_file_name("fpga-flash.bin");
                 let aux = read(&aux_path)?;
                 if aux.len() > ic705::pchost::AUX_BYTES {
                     return Err("FPGA flash is larger than 2 MiB".into());
                 }
-                aux
+                return Ok(Loaded::build(model, image.into_boxed_slice(), &aux, &kept.unwrap_or_default()));
             }
-            Model::Ic7300 => {
+            (Model::Ic7300 | Model::Ic9700, Some(kept)) => {
+                let mut kept = kept;
+                if model == Model::Ic9700 {
+                    // As below: come up operating. An erased EEPROM already
+                    // has the bit set; this only matters after the user
+                    // switched the radio off in the window.
+                    ic9700::pchost::power_on_settings(&mut kept);
+                }
+                kept
+            }
+            (Model::Ic7300, None) => {
                 let eeprom_path = flash_path.with_file_name("eeprom.img");
                 let eeprom = read(&eeprom_path)?;
                 if eeprom.len() != ic7300::pchost::EEPROM_BYTES {
@@ -187,36 +211,38 @@ impl Loaded {
                 }
                 eeprom
             }
-            Model::Ic9700 => {
+            (Model::Ic9700, None) => {
                 let mut settings = ic9700_settings(flash_path)?;
                 // As pc_run does: come up operating, not in standby. The
                 // user's file on disk is never written.
                 ic9700::pchost::power_on_settings(&mut settings);
                 settings
             }
-            Model::Ic7610 => {
+            (Model::Ic7610, _) => {
                 unreachable!("the IC-7610 runs through crate::ic7610, never radio::Loaded")
             }
         };
-        Ok(Loaded::build(model, image.into_boxed_slice(), &companion))
+        Ok(Loaded::build(model, image.into_boxed_slice(), &companion, &[]))
     }
 
     /// The production Board over an already-validated flash and the one
     /// companion each radio takes: the IC-705's FPGA flash contents, or the
-    /// IC-7300's / IC-9700's raw EEPROM image.
-    fn build(model: Model, mut flash: Box<[u8]>, companion: &[u8]) -> Loaded {
+    /// IC-7300's / IC-9700's raw EEPROM image. `eeprom_705`: the IC-705's
+    /// EEPROM, which is not its companion (empty: the Board's blank parts).
+    fn build(model: Model, mut flash: Box<[u8]>, companion: &[u8], eeprom_705: &[u8]) -> Loaded {
         match model {
             Model::Ic705 => {
                 use ic705::pchost as p;
                 let mut aux = vec![0u8; p::AUX_BYTES].into_boxed_slice();
                 aux[..companion.len()].copy_from_slice(companion);
                 let mut ram = vec![0u8; p::RAM.1].into_boxed_slice();
-                let host = p::new_host(ram.as_mut_ptr(), flash.as_mut_ptr(), aux.as_mut_ptr(), &[]);
+                let host = p::new_host(ram.as_mut_ptr(), flash.as_mut_ptr(), aux.as_mut_ptr(), eeprom_705);
                 Loaded {
                     model,
                     host: Host::Ic705(Box::new(host)),
                     memories: vec![(p::FLASH.0, flash), (p::RAM.0, ram)],
                     _aux: Some(aux),
+                    cable: Box::default(),
                 }
             }
             Model::Ic7300 => {
@@ -228,6 +254,7 @@ impl Loaded {
                     host: Host::Ic7300(Box::new(host)),
                     memories: vec![(p::FLASH.0, flash), (p::RAM.0, ram)],
                     _aux: None,
+                    cable: Box::default(),
                 }
             }
             Model::Ic9700 => {
@@ -240,11 +267,67 @@ impl Loaded {
                     host: Host::Ic9700(Box::new(host)),
                     memories: vec![(p::FLASH.0, flash), (p::RAM.0, ram), (p::EXT_RAM.0, ext)],
                     _aux: None,
+                    cable: Box::default(),
                 }
             }
             Model::Ic7610 => {
                 unreachable!("the IC-7610 runs through crate::ic7610, never radio::Loaded")
             }
+        }
+    }
+
+    /// The EEPROM as the guest has left it, raw, for the app to keep
+    /// (crate::firmware): the same form and size `open` takes.
+    pub fn eeprom(&self) -> Vec<u8> {
+        match &self.host {
+            Host::Ic705(h) => {
+                let mut out = vec![0; ic705::board::EEPROM_BYTES];
+                ic705::pchost::eeprom(h, &mut out);
+                out
+            }
+            Host::Ic7300(h) => ic7300::pchost::eeprom(h).to_vec(),
+            Host::Ic9700(h) => ic9700::pchost::eeprom(h),
+        }
+    }
+
+    /// The unit versions a release's main program checks at power-up,
+    /// from its update header (crate::firmware::Release::units, in header
+    /// order). Each radio's models default to one late release's units;
+    /// without these an older release finds a newer unit than it was
+    /// built with and puts up "... firmware is wrong version" over the
+    /// operate screen. The header layouts (icomfw's container.rs):
+    /// - IC-705: the main program's own version and region ("4.52-E00"),
+    ///   a field this ignores, the sub CPU's ("1.20-E00", empty in Japanese
+    ///   builds, which carry no sub CPU image: the sub CPU then reports the
+    ///   region from the first field), the DV DSP's, and the IF DSP's
+    ///   identity records 0, 2 and 1 (J1.08, the one release whose last
+    ///   two differ, wants them that way round).
+    /// - IC-7300: DSP Program, DSP Data, FPGA.
+    /// - IC-9700: a field this ignores, the SUB CPU's version and region
+    ///   ("2.10-E00", empty in Japanese builds), the DV DSP's, the FPGA's.
+    /// The IC-705 WLAN module's firmware, PHY and NWP versions the
+    /// release's main program expects (firmware::Release::wlan_versions).
+    /// Other radios have no such module here and ignore it.
+    pub fn set_wlan_versions(&mut self, versions: [u8; 12]) {
+        if let Host::Ic705(h) = &mut self.host {
+            ic705::pchost::set_wlan_versions(h, versions);
+        }
+    }
+
+    pub fn set_release_units(&mut self, units: &[String]) {
+        match (&mut self.host, units) {
+            (Host::Ic705(h), [main, _, sub, dv, if0, if1, if2, ..]) => {
+                let region = main.as_bytes().get(5).copied().filter(|r| r.is_ascii_uppercase());
+                ic705::pchost::set_release_units(h, sub, region, dv, [if0, if2, if1]);
+            }
+            (Host::Ic7300(h), [program, data, fpga, ..]) => {
+                ic7300::pchost::set_release_units(h, program, data, fpga);
+            }
+            (Host::Ic9700(h), [_, region, dsp, fpga, ..]) => {
+                let sub = if region.is_empty() { "2.10-J00" } else { region.as_str() };
+                ic9700::pchost::set_release_units(h, &format!("{dsp}-000"), fpga, sub);
+            }
+            _ => {}
         }
     }
 
@@ -312,6 +395,27 @@ impl Loaded {
             Host::Ic705(h) => ic705::pchost::panel_touch(h, ns, at),
             Host::Ic7300(h) => ic7300::pchost::panel_touch(h, ns, at),
             Host::Ic9700(h) => ic9700::pchost::panel_touch(h, ns, at),
+        }
+    }
+    pub fn panel_pot(&mut self, ns: u64, id: usize, value: u8) {
+        match &mut self.host {
+            Host::Ic705(h) => ic705::pchost::panel_pot(h, ns, id, value),
+            Host::Ic7300(h) => ic7300::pchost::panel_pot(h, ns, id, value),
+            Host::Ic9700(h) => ic9700::pchost::panel_pot(h, ns, id, value),
+        }
+    }
+    pub fn panel_pot_value(&mut self, id: usize) -> Option<u8> {
+        match &mut self.host {
+            Host::Ic705(h) => ic705::pchost::panel_pot_value(h, id),
+            Host::Ic7300(h) => ic7300::pchost::panel_pot_value(h, id),
+            Host::Ic9700(h) => ic9700::pchost::panel_pot_value(h, id),
+        }
+    }
+    pub fn panel_leds(&mut self) -> radio3d::leds::Leds {
+        match &mut self.host {
+            Host::Ic705(h) => ic705::pchost::panel_leds(h),
+            Host::Ic7300(h) => ic7300::pchost::panel_leds(h),
+            Host::Ic9700(h) => ic9700::pchost::panel_leds(h),
         }
     }
     /// Speaker PCM since the last call. Only the IC-705's Board has a host
@@ -482,6 +586,66 @@ mod tests {
         }
     }
 
+    /// An IC-705 header's unit fields reach the models that report them:
+    /// the sub CPU's version, or only the region where a Japanese header
+    /// leaves it empty; the DV DSP's; and the IF DSP's three records,
+    /// whose last two the header lists the other way round (J1.08, the one
+    /// release whose two differ, boots clean only with them swapped).
+    #[test]
+    fn an_ic705_release_names_the_units_its_main_program_checks() {
+        use rza1::spi::SpiTarget;
+        fn units(fields: [&str; 7]) -> Vec<String> {
+            fields.iter().map(|f| f.to_string()).collect()
+        }
+        fn reported(radio: &mut Loaded) -> (Vec<u8>, Vec<u8>, Vec<[u8; 3]>) {
+            let Host::Ic705(h) = &mut radio.host else { unreachable!() };
+            let parts = &mut h.board.parts;
+            let sub = parts.sub.status[3..9].to_vec();
+            parts.dv.step(ic705::dvdsp::REPORT_AT_NS);
+            parts.dv.select(0, 0);
+            let n = parts.dv.transfer(0, 0xff) as usize;
+            let report: Vec<u8> = (0..n).map(|_| parts.dv.transfer(0, 0xff)).collect();
+            parts.dv.deselect(0);
+            let mut word = |t: u64, w: u32| {
+                let d = &mut parts.ifdsp;
+                d.enable(t, true);
+                let mut r = [0u8; 4];
+                for (k, b) in w.to_be_bytes().into_iter().enumerate() {
+                    d.select(t, 0);
+                    r[k] = d.transfer(t, b);
+                    d.deselect(t);
+                }
+                d.enable(t, false);
+                u32::from_be_bytes(r)
+            };
+            let records = (0..3u32)
+                .map(|rec| {
+                    let t = u64::from(rec) * 1_000_000;
+                    word(t, 0xe000_0000 | rec << 1);
+                    let [_, a, b, c] = word(t + 500_000, 0xffff_ffff).to_be_bytes();
+                    [a, b, c]
+                })
+                .collect();
+            (sub, report[9..13].to_vec(), records)
+        }
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let flash = || vec![0u8; Model::Ic705.flash_bytes()].into_boxed_slice();
+                let mut e = Loaded::build(Model::Ic705, flash(), &[], &[]);
+                e.set_release_units(&units(["9.87-E00", "1.00-000", "1.19-E00", "1.29", "1.11", "0.10", "1.01"]));
+                assert_eq!(reported(&mut e), (b"119E00".to_vec(), b"1.29".to_vec(), vec![*b"111", *b"101", *b"010"]));
+                let mut j = Loaded::build(Model::Ic705, flash(), &[], &[]);
+                let before = reported(&mut Loaded::build(Model::Ic705, flash(), &[], &[])).0;
+                j.set_release_units(&units(["9.87-J00", "1.00-000", "", "1.29", "1.11", "0.10", "1.01"]));
+                let sub = reported(&mut j).0;
+                assert_eq!((sub[3], &sub[..3], &sub[4..]), (b'J', &before[..3], &before[4..]));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// For each radio, a synthetic screen set up the way firmware would:
     /// VDC5 plane registers written through that radio's own Board (with
     /// the module clock started, which the 9700 enforces), an RGB565
@@ -506,7 +670,7 @@ mod tests {
                         Model::Ic7610 => unreachable!("not in SINGLE_CPU"),
                     };
                     let flash = vec![0u8; model.flash_bytes()].into_boxed_slice();
-                    let mut radio = Loaded::build(model, flash, &companion);
+                    let mut radio = Loaded::build(model, flash, &companion, &[]);
                     let (w, h) = model.lcd_size();
                     let (base, origin) = match model {
                         Model::Ic705 => (ic705::pchost::RAM.0 + 0x10_0000, ic705::LCD_ORIGIN),
@@ -592,7 +756,7 @@ mod tests {
         }
     }
     fn open_err(m: Model, p: &Path) -> String {
-        match Loaded::open(m, p) {
+        match Loaded::open(m, p, None) {
             Ok(_) => panic!("{} accepted {}", m.label(), p.display()),
             Err(e) => e,
         }
@@ -619,5 +783,96 @@ mod tests {
         std::fs::write(dir.0.join("eeprom.img"), vec![0u8; 100]).unwrap();
         assert!(open_err(Model::Ic9700, &big).contains("256 KiB"));
         assert!(open_err(Model::Ic7300, &small).contains("16 KiB"));
+    }
+}
+
+/// Each radio's USB CI-V port, and the network of the two that have one.
+/// The Receiver panel's samples into the radio's own receive path.
+impl crate::receiver::Ears for Loaded {
+    fn rf_iq(&mut self, slice: &parts::iq::Slice, iq: &[[i16; 2]]) {
+        match &mut self.host {
+            Host::Ic705(h) => ic705::pchost::rf_iq(h, slice, iq),
+            Host::Ic7300(h) => ic7300::pchost::rf_iq(h, slice, iq),
+            Host::Ic9700(h) => ic9700::pchost::rf_iq(h, slice, iq),
+        }
+    }
+    fn rf_spectrum(&mut self, ns: u64, start_hz: f64, bin_hz: f64, floor_dbm10: i32, dbm10: &[i16]) {
+        match &mut self.host {
+            Host::Ic705(h) => ic705::pchost::rf_spectrum(h, ns, start_hz, bin_hz, floor_dbm10, dbm10),
+            Host::Ic7300(h) => ic7300::pchost::rf_spectrum(h, ns, start_hz, bin_hz, floor_dbm10, dbm10),
+            Host::Ic9700(h) => ic9700::pchost::rf_spectrum(h, ns, start_hz, bin_hz, floor_dbm10, dbm10),
+        }
+    }
+    fn rf_off(&mut self) {
+        match &mut self.host {
+            Host::Ic705(h) => ic705::pchost::rf_off(h),
+            Host::Ic7300(h) => ic7300::pchost::rf_off(h),
+            Host::Ic9700(h) => ic9700::pchost::rf_off(h),
+        }
+    }
+}
+
+impl crate::interfaces::Wires for Loaded {
+    fn civ_feed(&mut self, wire: crate::interfaces::Wire, data: &[u8]) -> usize {
+        match (&mut self.host, wire) {
+            (Host::Ic705(h), crate::interfaces::Wire::Usb) => ic705::pchost::civ_feed(h, data),
+            (Host::Ic7300(h), crate::interfaces::Wire::Usb) => ic7300::pchost::usb_civ_feed(h, data),
+            (Host::Ic9700(h), crate::interfaces::Wire::Usb) => ic9700::pchost::civ_feed(h, data),
+            // No such wire on this radio: nothing is listening.
+            _ => data.len(),
+        }
+    }
+    fn civ_take(&mut self, wire: crate::interfaces::Wire) -> Option<u8> {
+        match (&mut self.host, wire) {
+            (Host::Ic705(h), crate::interfaces::Wire::Usb) => ic705::pchost::civ_take(h),
+            (Host::Ic7300(h), crate::interfaces::Wire::Usb) => ic7300::pchost::usb_civ_take(h),
+            (Host::Ic9700(h), crate::interfaces::Wire::Usb) => ic9700::pchost::civ_take(h),
+            _ => None,
+        }
+    }
+    fn net(&mut self, ns: u64, rings: &crate::interfaces::udp::Rings, up: bool) {
+        // As often as the Pi's 1 ms service would in this slice, near
+        // enough: RS-BA1 audio is about 50 datagrams a second each way.
+        const BUDGET: usize = 64;
+        match &mut self.host {
+            Host::Ic705(h) => {
+                let due = rings.config_due.swap(false, std::sync::atomic::Ordering::Relaxed);
+                let config = due.then_some(if up { crate::interfaces::udp::STATION } else { [0; 16] });
+                ic705::pchost::udp_service(h, ns, config.as_ref(), &rings.from_guest, &rings.to_guest, BUDGET);
+            }
+            Host::Ic9700(h) => {
+                ic9700::pchost::lan_service(h, &mut self.cable, up, &rings.from_guest, &rings.to_guest, BUDGET)
+            }
+            Host::Ic7300(_) => {}
+        }
+    }
+}
+
+impl crate::worker::FrontPanel for Loaded {
+    fn key(&mut self, ns: u64, id: usize, down: bool) {
+        self.panel_key(ns, id, down);
+    }
+    fn turn(&mut self, ns: u64, id: usize, n: i32) {
+        self.panel_turn(ns, id, n);
+    }
+    fn touch(&mut self, ns: u64, at: Option<(i32, i32)>) {
+        self.panel_touch(ns, at);
+    }
+    fn pot(&mut self, ns: u64, id: usize, value: u8) {
+        self.panel_pot(ns, id, value);
+    }
+    fn pot_value(&mut self, id: usize) -> Option<u8> {
+        self.panel_pot_value(id)
+    }
+    fn leds(&mut self) -> radio3d::leds::Leds {
+        self.panel_leds()
+    }
+    fn in_standby(&mut self) -> bool {
+        let soc = match &self.host {
+            Host::Ic705(h) => &h.board.soc,
+            Host::Ic7300(h) => &h.board.soc,
+            Host::Ic9700(h) => &h.board.soc,
+        };
+        soc.dev.cpg.software_standby()
     }
 }

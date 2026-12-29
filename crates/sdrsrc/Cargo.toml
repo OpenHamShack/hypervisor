@@ -1,0 +1,20 @@
+[package]
+name = "sdrsrc"
+edition.workspace = true
+version.workspace = true
+# MIT, unlike the workspace: this crate is ours alone (clean-room, no Icom
+# data, no third-party code) and ships in the public PC emulator.
+license = "MIT"
+
+# Receive signal sources for the PC emulator (apps/emulator): an rtl_tcp
+# server, a public KiwiSDR, an I/Q recording, each delivering complex
+# samples at the rate the radio model asks for. Independent of the radios:
+# the emulator wires a source into a radio's receive path. std only, plus
+# serde_json (already in the lock through the app) for the KiwiSDR
+# directory; the WebSocket and HTTP clients are our own, so no TLS stack
+# and nothing new in the lock.
+[lib]
+test = true
+
+[dependencies]
+serde_json = "1.0"

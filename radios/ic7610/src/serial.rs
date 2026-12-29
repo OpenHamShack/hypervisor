@@ -33,7 +33,6 @@ impl Port {
         }
     }
 }
-pub const ADDRESS: u32 = 0x2086_8e08;
 pub const BYTES: usize = 2048;
 
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
@@ -69,9 +68,12 @@ impl Serial {
     pub fn room(&self) -> usize {
         BYTES - self.input.len()
     }
-    pub fn feed(&mut self, data: &[u8], address: u8) -> usize {
+    /// Main's firmware picks the frames for its own CI-V address, as on
+    /// the radio; see `tx_guard::CivStream::feed_any_address` for why the
+    /// model no longer reads that address itself.
+    pub fn feed(&mut self, data: &[u8]) -> usize {
         self.guard
-            .feed_addressed(data, 0x98, address, self.room(), |frame| {
+            .feed_any_address(data, 0x98, self.room(), |frame| {
                 for &b in frame {
                     assert!(self.input.push(b));
                 }

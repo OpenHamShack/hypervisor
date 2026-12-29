@@ -16,13 +16,31 @@
 //! - `E0000000 | rec << 1 | half`: identity. The answer is class F with
 //!   three ASCII digits: half 0 the record's version without its point
 //!   ("306" for 3.06), half 1 "000". 705E140 wants 3.06, 3.00 and 3.00
-//!   (records 0-2; its .dat's DSP versions).
+//!   (records 0-2; its .dat's DSP versions). Each release wants its own,
+//!   which its update header names (the last three unit fields): a host
+//!   running another release sets them with `set_versions`.
 //! - `13xxxxxx`: the receive frequency in 100 Hz. Once the radio is tuned
 //!   the DSP reports the S-meter, class 1 with the raw level in bits
 //!   25:16, about a hundred times a second (the QEMU machine sends one each
 //!   10 ms; at 14.100.00 with nothing in the passband it is 0).
 //! - `80000000`: the CPU's idle poll, about 1 kHz. Everything else is
 //!   recorded and not answered.
+//!
+//! **A report waits for a poll.** The S-meter word is offered (P7_6
+//! raised) only in answer to an idle poll, never on the DSP's own clock.
+//! 705E140's link driver is built that way: after a poll it waits a while
+//! for P7_6 and reads, and after a command it leaves a gap; but when it
+//! takes the next queued command and finds P7_6 already high, it sends
+//! nothing and moves on, and that command is lost. A report raised on a
+//! free-running 10 ms clock lands in that window whenever the firmware's
+//! own 10 ms task happens to queue a command just after it - and both run
+//! from the moment the frequency word went out, so on the 2 ns clock they
+//! met every time: the start-up unmute (bit 11 of word 01) was dropped
+//! and the radio stayed silent, while 32 ns, 3 ns and 4 ns missed the
+//! window by chance (29 Dec 2026, traced to the word in the firmware's
+//! queue that never reached the wire). Open705's radio trace has the same
+//! shape: a query, an idle poll, then the answer and the filler
+//! `10000000` read (icom-docs ic705/firmware-implementation.md).
 //!
 //! **The FPGA's configuration** (gate 18): the CPU pulses nCONFIG (P2_2),
 //! expects nSTATUS (P2_3) to follow it, then reads the configuration flash
@@ -39,7 +57,8 @@
 
 use rza1::spi::SpiTarget;
 
-/// Identity records' versions, as three digits each (705E140's).
+/// Identity records' versions, as three digits each (705E140's): what a
+/// host that names no release gets.
 pub const VERSIONS: [&[u8; 3]; 3] = [b"306", b"300", b"300"];
 
 /// Answers wait this long before P7_6 says so, as the DSP takes a moment
@@ -51,8 +70,10 @@ const METER_NS: u64 = 10_000_000;
 const QUEUE: usize = 16;
 
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
-#[cfg_attr(feature = "snapshot", snapshot(version = 2))]
+#[cfg_attr(feature = "snapshot", snapshot(version = 3))]
 pub struct IfDsp {
+    /// The identity records' versions, three digits each (`VERSIONS`).
+    versions: [[u8; 3]; 3],
     /// Words for the CPU, and when the first may be seen.
     queue: [u32; QUEUE],
     head: usize,
@@ -63,7 +84,8 @@ pub struct IfDsp {
     cmd: [u8; 4],
     n: usize,
     reading: Option<u32>,
-    /// S-meter reports run from the first frequency word.
+    /// S-meter reports run from the first frequency word: the first poll
+    /// at or after this time is answered with one.
     meter_next: Option<u64>,
     pub level: u16,
     pub meter_cal: [[u16; 3]; 4],
@@ -92,6 +114,7 @@ impl Default for IfDsp {
 impl IfDsp {
     pub const fn new() -> IfDsp {
         IfDsp {
+            versions: [*VERSIONS[0], *VERSIONS[1], *VERSIONS[2]],
             queue: [0; QUEUE],
             head: 0,
             len: 0,
@@ -110,6 +133,25 @@ impl IfDsp {
             last: [0; 8],
             replies: 0,
             now_ns: 0,
+        }
+    }
+
+    /// Answer the identity queries with another release's versions from
+    /// now on: "3.06" or "306" per record, as its update header has them.
+    /// A field without three digits (a header this does not know) keeps
+    /// that record's version. Identity only: nothing else depends on it.
+    pub fn set_versions(&mut self, versions: [&str; 3]) {
+        for (v, s) in self.versions.iter_mut().zip(versions) {
+            let (mut d, mut n) = ([0u8; 3], 0);
+            for c in s.bytes().filter(u8::is_ascii_digit) {
+                if n < 3 {
+                    d[n] = c;
+                }
+                n += 1;
+            }
+            if n == 3 {
+                *v = d;
+            }
         }
     }
 
@@ -135,27 +177,33 @@ impl IfDsp {
         self.len > 0 && now_ns >= self.ready_ns
     }
 
-    /// When P7_6 or the S-meter next changes.
+    /// When P7_6 next changes. The S-meter needs no event of its own: a
+    /// report only ever follows a poll (see the module notes).
     pub fn next_event_ns(&self, now_ns: u64) -> Option<u64> {
-        let r = (self.len > 0 && self.ready_ns > now_ns).then_some(self.ready_ns);
-        [r, self.meter_next].into_iter().flatten().min()
+        (self.len > 0 && self.ready_ns > now_ns).then_some(self.ready_ns)
     }
 
-    /// Time passes: the S-meter's reports.
+    /// Time passes.
     pub fn step(&mut self, now_ns: u64) {
         self.now_ns = now_ns;
-        while let Some(t) = self.meter_next.filter(|&t| t <= now_ns) {
-            self.meter_next = Some(t + METER_NS);
-            // Only one waiting at a time: a backlog of stale levels is no use.
-            if self.len == 0 {
-                self.push(t, 0x1000_0000 | ((self.level as u32 & 0x3ff) << 16));
-            }
+    }
+
+    /// An idle poll: answer it with an S-meter report if one is due.
+    fn poll(&mut self, now_ns: u64) {
+        let Some(t) = self.meter_next.filter(|&t| t <= now_ns) else { return };
+        // The next report is due on the same 10 ms grid, however long the
+        // polls stopped for; reports a stopped poller missed are not owed.
+        self.meter_next = Some(t + ((now_ns - t) / METER_NS + 1) * METER_NS);
+        // Only one waiting at a time: a backlog of stale levels is no use.
+        if self.len == 0 {
+            self.push(now_ns, 0x1000_0000 | ((self.level as u32 & 0x3ff) << 16));
         }
     }
 
     fn command(&mut self, now_ns: u64, w: u32) {
         if w == 0x8000_0000 {
             self.polls += 1;
+            self.poll(now_ns);
             return;
         }
         self.commands += 1;
@@ -169,7 +217,7 @@ impl IfDsp {
             0x30 => self.scope_word = w,
             0xe0 => {
                 let (rec, half) = ((w as usize & 0xff) >> 1, w & 1);
-                let d = if half == 0 { VERSIONS.get(rec).copied().unwrap_or(b"000") } else { b"000" };
+                let d = if half == 0 { self.versions.get(rec).unwrap_or(b"000") } else { b"000" };
                 self.push(now_ns, 0xf000_0000 | (d[0] as u32) << 16 | (d[1] as u32) << 8 | d[2] as u32);
             }
             0x13 => {
@@ -473,18 +521,61 @@ mod tests {
         assert_eq!((d.polls, d.commands), (1, 2));
     }
 
+    /// Another release's versions, as its header spells them, are what
+    /// the identity records answer; a malformed field changes nothing.
     #[test]
-    fn the_s_meter_reports_once_tuned() {
+    fn identity_records_answer_the_versions_a_release_names() {
+        let mut d = IfDsp::new();
+        d.set_versions(["1.11", "0.10", "x"]);
+        let mut answer = |rec: u32| {
+            word(&mut d, 0, 0xe000_0000 | rec << 1);
+            word(&mut d, REPLY_DELAY_NS, 0xffff_ffff)
+        };
+        assert_eq!(answer(0), 0xf031_3131, "1.11");
+        assert_eq!(answer(1), 0xf030_3130, "0.10");
+        assert_eq!(answer(2), 0xf033_3030, "record 2 keeps 3.00");
+    }
+
+    #[test]
+    fn the_s_meter_reports_once_tuned_in_answer_to_a_poll() {
         let mut d = IfDsp::new();
         word(&mut d, 0, 0x1300_0000);
-        d.step(50_000_000);
-        assert!(!d.reply_waiting(50_000_000), "no meter at frequency 0 (start-up)");
+        word(&mut d, 50_000_000, 0x8000_0000);
+        assert!(!d.reply_waiting(50_000_000 + REPLY_DELAY_NS), "no meter at frequency 0 (start-up)");
         word(&mut d, 50_000_000, 0x1302_26c8);
         assert_eq!(d.frequency, Some(14_100_000));
         d.level = 0x13e;
-        d.step(60_000_000);
+        word(&mut d, 60_000_000, 0x8000_0000);
+        assert!(!d.reply_waiting(60_000_000 + REPLY_DELAY_NS - 1), "the DSP takes a moment");
         assert!(d.reply_waiting(60_000_000 + REPLY_DELAY_NS));
         assert_eq!(word(&mut d, 60_100_000, 0xffff_ffff), 0x113e_0000);
+        // Polls before the next report is due get nothing.
+        word(&mut d, 65_000_000, 0x8000_0000);
+        assert!(!d.reply_waiting(66_000_000));
+        word(&mut d, 70_000_000, 0x8000_0000);
+        assert!(d.reply_waiting(70_000_000 + REPLY_DELAY_NS));
+    }
+
+    /// The case that silenced the radio: a report falls due while the CPU
+    /// is about to send a command, not polling. P7_6 must stay low, or
+    /// 705E140's driver drops the command it was about to send.
+    #[test]
+    fn a_due_report_never_raises_p7_6_without_a_poll() {
+        let mut d = IfDsp::new();
+        word(&mut d, 0, 0x1302_26c8);
+        for t in (0..100).map(|k| k * 1_000_000) {
+            d.step(t);
+            assert!(!d.reply_waiting(t), "P7_6 at {t} ns with no poll");
+            assert_eq!(d.next_event_ns(t), None, "nothing scheduled without a poll");
+            word(&mut d, t, 0x0184_5e50);
+        }
+        assert_eq!(d.rx_word, 0x0184_5e50);
+        // The poll that follows is answered, and only once.
+        word(&mut d, 100_000_000, 0x8000_0000);
+        assert!(d.reply_waiting(100_000_000 + REPLY_DELAY_NS));
+        assert_eq!(word(&mut d, 100_100_000, 0xffff_ffff) >> 28, 1);
+        word(&mut d, 100_200_000, 0x8000_0000);
+        assert!(!d.reply_waiting(101_000_000));
     }
 
     static FLASH: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];

@@ -8,11 +8,11 @@
 // still reaches a script, and --lcd-snapshot's exit status is the signal.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod audio;
-use emulator::{audio_buffer, cli, keyboard, pace, radio::Model, settings, touch, worker};
+use emulator::{audio_buffer, cli, keyboard, pace, panel, radio::Model, settings, touch, worker};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use pace::Speed;
-use settings::Settings;
+use settings::{Settings, View};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -27,6 +27,11 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    #[cfg(windows)]
+    if options.direct3d {
+        window(options, eframe::Renderer::Wgpu)?;
+        std::process::exit(EXIT_CODE.load(Ordering::Relaxed));
+    }
     match window(options.clone(), eframe::Renderer::Glow) {
         // OpenGL first: proven on every platform, and quicker to start.
         // See Cargo.toml for the machines that have no OpenGL 2 and why
@@ -93,13 +98,46 @@ struct App {
     touching: bool,
     last_error: Option<String>,
     cli: cli::Options,
+    /// The radio's body (src/panel), when the view is the radio and a
+    /// model for it is found.
+    radio_view: panel::view::View,
+    /// Counts Starts, so each one looks for a model file again.
+    starts: u32,
+    /// --window-snapshot has asked egui for the picture.
+    snapshot_asked: bool,
+    /// CI-V over TCP, LAN and the serial port, for the radio shown. They
+    /// outlive each run, so a program stays connected through a Reset.
+    interfaces: emulator::interfaces::Interfaces,
+    /// What the radio hears, and the panel that chooses it. Outlives each
+    /// run, as the interfaces do.
+    receiver: Arc<emulator::receiver::Receiver>,
+    receiver_panel: emulator::receiver::panel::Panel,
+    /// Whether live sound keeps up on this PC (audio_buffer::Starved).
+    starved: audio_buffer::Starved,
+    started: std::time::Instant,
 }
 
 impl App {
     fn new(cli: cli::Options) -> Self {
         let settings_path = Settings::path();
+        let settings = Settings::load(&settings_path);
+        let mut interfaces = emulator::interfaces::Interfaces::new(settings.radio, emulator::firmware::data_dir());
+        interfaces.apply(settings.radio, &settings.interfaces);
+        let receiver = Arc::new(emulator::receiver::Receiver::default());
+        let mut receiver_panel = emulator::receiver::panel::Panel::new(emulator::firmware::data_dir());
+        let mut settings = settings;
+        // Connected when the app last closed: connected again, as a radio
+        // left on its antenna is.
+        if settings.receiver.connected {
+            receiver_panel.connect(&mut settings.receiver, &receiver);
+        }
         Self {
-            settings: Settings::load(&settings_path),
+            receiver,
+            receiver_panel,
+            starved: audio_buffer::Starved::default(),
+            started: std::time::Instant::now(),
+            interfaces,
+            settings,
             settings_path,
             session: None,
             texture: None,
@@ -109,11 +147,44 @@ impl App {
             touching: false,
             last_error: None,
             cli,
+            radio_view: panel::view::View::new(emulator::firmware::data_dir()),
+            starts: 0,
+            snapshot_asked: false,
+        }
+    }
+
+    /// The view this run shows: --view over the saved one.
+    fn view(&self) -> View {
+        self.cli.view.unwrap_or(self.settings.view)
+    }
+
+    /// The model file the user chose for `model`: --model over the saved one.
+    fn chosen_model(&self, model: Model) -> String {
+        match &self.cli.model {
+            Some(p) => p.display().to_string(),
+            None => self.settings.model_path(model).to_string(),
+        }
+    }
+
+    /// What the radio's body sends: keys through the same edge merging as
+    /// the keyboard's (a key held by both is let go only when both have),
+    /// everything else as it is.
+    fn send_panel(&mut self, inputs: Vec<Input>) {
+        for input in inputs {
+            match input {
+                Input::Key(id, down) => {
+                    if let Some((id, down)) = self.panel_state.mouse(id, down) {
+                        self.send(Input::Key(id, down));
+                    }
+                }
+                other => self.send(other),
+            }
         }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
         self.last_error = None;
+        self.starts += 1;
         let shared = Arc::new(Shared::default());
         shared.audio.lock().unwrap().configure(
             self.settings.muted,
@@ -126,10 +197,21 @@ impl App {
         // next frame's reap check (nothing in Shared says "still setting
         // up") tears the session back down before it starts.
         shared.running.store(true, Ordering::Relaxed);
+        // A script that holds POWER itself (--press POWER@..., as the sweep
+        // and interface checks once all did) gets the run it asked for:
+        // switching on as well would add a second hold, and two switch a
+        // radio on and off again.
+        let scripted_power = self.cli.presses.iter().any(|p| p.key.eq_ignore_ascii_case("POWER"));
+        if self.settings.switch_on && !scripted_power {
+            shared.switch_on.store(worker::switch_on::WATCH, Ordering::Relaxed);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let flash = PathBuf::from(self.settings.flash_path.trim());
         let speed = self.settings.speed;
         let model = self.settings.radio;
+        self.interfaces.apply(model, &self.settings.interfaces);
+        *shared.hub.lock().unwrap() = Some(self.interfaces.hub());
+        *shared.receiver.lock().unwrap() = Some(self.receiver.clone());
         let ctx2 = ctx.clone();
         let shared2 = shared.clone();
         // The production Board is built on the stack before it moves into
@@ -224,6 +306,11 @@ impl App {
         if std::mem::take(&mut self.cli.start) {
             self.start(ctx);
         }
+        self.scripted_presses();
+        if self.cli.window_snapshot.is_some() {
+            self.window_snapshot(ctx);
+            return;
+        }
         let Some(path) = &self.cli.lcd_snapshot else { return };
         let outcome = match &self.session {
             Some(session) => {
@@ -234,6 +321,13 @@ impl App {
                         let (w, h) = session.model.lcd_size();
                         Some(cli::write_png(path, w, h, &pixels).map_err(|e| e.to_string()))
                     }
+                    // A radio that never lights its screen would otherwise
+                    // keep a scripted run waiting for ever (a boot sweep
+                    // found three doing it), so give up once the guest has
+                    // had as long again as it was asked for.
+                    None if guest_s >= 2.0 * self.cli.after_s => Some(Err(format!(
+                        "the screen was never switched on in {guest_s:.0} guest seconds"
+                    ))),
                     _ => None,
                 }
             }
@@ -254,6 +348,117 @@ impl App {
         }
     }
 
+    /// --window-snapshot: once the guest has run long enough and the radio
+    /// has drawn its screen, egui is asked for the window's picture; the
+    /// reply comes back as an event a frame or two later. Waiting for the
+    /// screen as --lcd-snapshot does, and giving up the same way.
+    fn window_snapshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.cli.window_snapshot.clone() else { return };
+        let image = ctx.input(|i| i.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+            _ => None,
+        }));
+        let outcome = if let Some(image) = image {
+            Some(cli::write_png(&path, image.size[0], image.size[1], image.as_raw()).map_err(|e| e.to_string()))
+        } else if self.snapshot_asked {
+            ctx.request_repaint();
+            None
+        } else {
+            match &self.session {
+                Some(session) => {
+                    let guest_s = session.shared.guest_ns.load(Ordering::Relaxed) as f64 / 1e9;
+                    let lit = session.shared.pixels.lock().unwrap().is_some();
+                    if (lit && guest_s >= self.cli.after_s) || guest_s >= 2.0 * self.cli.after_s {
+                        // A frame drawn with the latest screen, then the picture.
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                        self.snapshot_asked = true;
+                        ctx.request_repaint();
+                    }
+                    None
+                }
+                None => Some(Err(self.last_error.clone().unwrap_or_else(|| "the radio did not start".into()))),
+            }
+        };
+        if let Some(outcome) = outcome {
+            match outcome {
+                Ok(()) => eprintln!("wrote {}", path.display()),
+                Err(e) => {
+                    eprintln!("no snapshot: {e}");
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                }
+            }
+            self.cli.window_snapshot = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// --press: the whole script goes to the worker as soon as a radio
+    /// runs, each key down at its guest time and up its hold later. The
+    /// worker applies them on the guest clock: timed from this thread, a
+    /// fast radio covered several guest seconds between two frames, so a
+    /// "1.5 s" hold came out anywhere from 1.5 to 15 s and a blank IC-9700
+    /// that needs a proper POWER press was switched on only sometimes. A
+    /// name the radio does not have, or one that transmits, is a usage
+    /// error.
+    fn scripted_presses(&mut self) {
+        let Some(session) = &self.session else { return };
+        let tables = session.model.tables();
+        for press in std::mem::take(&mut self.cli.presses) {
+            let id = cli::press_key(tables, &press.key).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(2);
+            });
+            let ns = |s: f64| (s * 1e9) as u64;
+            let _ = session.input.send(Input::KeyAt { id, down: true, at_ns: ns(press.at_s) });
+            let _ = session.input.send(Input::KeyAt { id, down: false, at_ns: ns(press.at_s + press.hold_s) });
+        }
+    }
+
+    /// The radio's body filling the window, under a line when there is
+    /// something to say.
+    fn radio(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, pixels: Option<&[u8]>) {
+        let note = match &self.session {
+            None if self.settings.flash_path.trim().is_empty() => Some(no_firmware(self.settings.radio)),
+            None => Some("Press Start.".to_string()),
+            Some(s) if pixels.is_none() && s.shared.guest_ns.load(Ordering::Relaxed) > 3_000_000_000 => {
+                dark_screen(&s.shared, "the radio's POWER key")
+            }
+            _ => None,
+        };
+        if let Some(note) = note {
+            ui.label(note);
+        }
+        let (pots, leds) = match &self.session {
+            Some(s) => {
+                let p = s.shared.panel.lock().unwrap();
+                (p.pots.clone(), p.leds)
+            }
+            None => (Vec::new(), Default::default()),
+        };
+        let state = &self.panel_state;
+        let key_down = |id| state.is_down(id);
+        let inputs = self.radio_view.show(ui, frame, panel::view::Frame {
+            lcd: pixels,
+            lcd_texture: self.texture.as_ref(),
+            pots: &pots,
+            leds,
+            key_down: &key_down,
+            force_software: self.cli.software_panel,
+        });
+        if let (Some(quad), true) = (self.radio_view.lcd_quad, pixels.is_some()) {
+            self.receiver_overlay(ui, quad);
+        }
+        self.send_panel(inputs);
+    }
+
+    /// "No receiver" over the radio's screen, while it has nothing to hear.
+    fn receiver_overlay(&self, ui: &egui::Ui, lcd: [egui::Pos2; 4]) {
+        use emulator::receiver::overlay;
+        if let Some(words) = overlay::words(&self.receiver.seen()) {
+            overlay::paint(ui.painter(), overlay::place(lcd, overlay::area(self.model())), &words);
+        }
+    }
+
     fn send(&self, input: Input) {
         if let Some(session) = &self.session {
             let _ = session.input.send(input);
@@ -269,7 +474,11 @@ impl Drop for App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.radio_view.release(gl);
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // A session that stopped itself (a bad flash file, an engine
         // error) still has to be reaped so Start works again.
         if let Some(session) = &self.session {
@@ -291,6 +500,7 @@ impl eframe::App for App {
         }
         self.keyboard(ctx);
         self.command_line(ctx);
+        self.interfaces.apply(self.model(), &self.settings.interfaces);
 
         egui::TopBottomPanel::top("controls").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -313,6 +523,21 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label("Firmware:");
                 let running = self.session.is_some();
+                // A file dropped on the window fills the field, so nobody
+                // has to type the path of what they just downloaded.
+                // A recording dropped goes to the Receiver panel instead,
+                // running or not.
+                let dropped = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
+                if let Some(path) = dropped {
+                    if emulator::receiver::is_recording(&path) {
+                        self.settings.receiver.kind = emulator::receiver::Kind::Recording;
+                        self.settings.receiver.recording = path.display().to_string();
+                        let _ = self.settings.save(&self.settings_path);
+                    } else if !running {
+                        self.settings.flash_path = path.display().to_string();
+                        let _ = self.settings.save(&self.settings_path);
+                    }
+                }
                 ui.add_enabled(
                     !running,
                     egui::TextEdit::singleline(&mut self.settings.flash_path)
@@ -349,6 +574,54 @@ impl eframe::App for App {
                     }
                 }
             });
+            // Read at Start, so a change applies from the next one.
+            let switch_on = ui
+                .checkbox(&mut self.settings.switch_on, "Switch the radio on at start")
+                .on_hover_text(
+                    "Holds POWER once for a radio that starts in standby, as a new IC-7300, IC-9700 or \
+                     IC-7610 does. Turn off to test the radio's own power-on, or its POWER key.",
+                );
+            if switch_on.changed() {
+                let _ = self.settings.save(&self.settings_path);
+            }
+            ui.horizontal(|ui| {
+                ui.label("View:");
+                let mut view = self.view();
+                ui.radio_value(&mut view, View::Radio, "Radio");
+                ui.radio_value(&mut view, View::Screen, "Screen only");
+                if view != self.view() {
+                    self.cli.view = None;
+                    self.settings.view = view;
+                    let _ = self.settings.save(&self.settings_path);
+                }
+                if view == View::Radio {
+                    ui.label("Model file:");
+                    let model = self.model();
+                    let mut path = self.chosen_model(model);
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut path)
+                            .hint_text(format!("optional: a {} .ihvm", model.label()))
+                            .desired_width(220.0),
+                    );
+                    if edit.changed() {
+                        self.cli.model = None;
+                        *self.settings.model_path_mut(model) = path;
+                    }
+                    if edit.lost_focus() {
+                        let _ = self.settings.save(&self.settings_path);
+                    }
+                }
+            });
+            if self.view() == View::Radio {
+                let status = &self.radio_view.status;
+                ui.label(panel::view::describe(status, self.model(), &self.radio_view.data));
+                for why in &status.refused {
+                    ui.colored_label(egui::Color32::from_rgb(200, 60, 60), format!("Not used: {why}"));
+                }
+                if let Some(e) = &self.radio_view.gpu_error {
+                    ui.label(format!("Drawn without OpenGL ({e})"));
+                }
+            }
             ui.horizontal(|ui| {
                 let changed = ui.checkbox(&mut self.settings.muted, "Mute").changed()
                     | ui.add(
@@ -370,16 +643,30 @@ impl eframe::App for App {
                 }
             });
             if let Some(session) = &self.session {
-                if let Some(error) = &session.shared.audio.lock().unwrap().error {
-                    ui.colored_label(egui::Color32::RED, error);
+                let underruns = {
+                    let audio = session.shared.audio.lock().unwrap();
+                    if let Some(error) = &audio.error {
+                        ui.colored_label(egui::Color32::RED, error);
+                    }
+                    audio.underruns
+                };
+                let playing = self.settings.speed.paced() && !self.settings.muted;
+                let now = self.started.elapsed().as_secs_f64();
+                if self.starved.observe(now, underruns, worker::rtf(&session.shared), playing) {
+                    ui.colored_label(egui::Color32::from_rgb(220, 150, 40), audio_buffer::Starved::NOTE);
                 }
             }
-            // The 7300 and 9700 speakers are wired but have no receive
-            // signal to play without an RF source (notes/speaker-pchost.md);
-            // the 7610's paired boards have no sink in this app yet.
-            if matches!(self.model(), Model::Ic7610) && !self.settings.muted {
-                ui.label("The IC-7610 has no speaker output in this app yet");
-            }
+            let model = self.model();
+            ui.collapsing("Interfaces", |ui| {
+                if self.interfaces.ui(ui, model, &mut self.settings.interfaces) {
+                    let _ = self.settings.save(&self.settings_path);
+                }
+            });
+            ui.collapsing("Receiver", |ui| {
+                if self.receiver_panel.ui(ui, &mut self.settings.receiver, &self.receiver) {
+                    let _ = self.settings.save(&self.settings_path);
+                }
+            });
             ui.add_space(4.0);
             ui.separator();
             ui.horizontal(|ui| {
@@ -389,8 +676,12 @@ impl eframe::App for App {
                         Some(rtf) => pace::status_text(self.settings.speed, rtf),
                         None => "measuring...".into(),
                     };
+                    let release = match &*session.shared.release.lock().unwrap() {
+                        Some(r) => format!(" {} ({})", r.label(), emulator::tested::describe(&r.md5)),
+                        None => String::new(),
+                    };
                     ui.label(format!(
-                        "Running {} - guest {:.1} s - {status}",
+                        "Running {}{release} - guest {:.1} s - {status}",
                         session.model.label(),
                         guest_ns as f64 / 1e9
                     ));
@@ -407,10 +698,25 @@ impl eframe::App for App {
 
         let model = self.model();
         let (lcd_w, lcd_h) = model.lcd_size();
+        let pixels = self.session.as_ref().and_then(|s| s.shared.pixels.lock().unwrap().clone());
+        if let Some(pixels) = &pixels {
+            let image = ColorImage::from_rgba_unmultiplied([lcd_w, lcd_h], pixels);
+            match &mut self.texture {
+                Some(t) => t.set(image, TextureOptions::NEAREST),
+                None => self.texture = Some(ctx.load_texture("lcd", image, TextureOptions::NEAREST)),
+            }
+        }
+        let chosen = self.chosen_model(model);
+        let body = self.view() == View::Radio
+            && self.radio_view.find(model, &chosen, &self.settings.flash_path, self.starts, frame.gl().map(|g| &**g));
         egui::CentralPanel::default().show(ctx, |ui| {
+            if body {
+                self.radio(ui, frame, pixels.as_deref());
+                return;
+            }
             if self.settings.flash_path.trim().is_empty() && self.session.is_none() {
                 ui.add_space(12.0);
-                ui.label("Bring your own firmware: pick a flash dump above, nothing of Icom's ships in this app.");
+                ui.label(no_firmware(self.settings.radio));
                 return;
             }
             let Some(session) = &self.session else {
@@ -418,13 +724,6 @@ impl eframe::App for App {
                 ui.label("Press Start.");
                 return;
             };
-            if let Some(pixels) = session.shared.pixels.lock().unwrap().clone() {
-                let image = ColorImage::from_rgba_unmultiplied([lcd_w, lcd_h], &pixels);
-                match &mut self.texture {
-                    Some(t) => t.set(image, TextureOptions::NEAREST),
-                    None => self.texture = Some(ctx.load_texture("lcd", image, TextureOptions::NEAREST)),
-                }
-            }
             if let Some(texture) = &self.texture {
                 let avail = ui.available_size();
                 let aspect = lcd_w as f32 / lcd_h as f32;
@@ -436,6 +735,7 @@ impl eframe::App for App {
                 let response = ui.add(egui::Image::new(texture).fit_to_exact_size(size).sense(egui::Sense::click_and_drag()));
                 if response.hovered() { self.wheel(ctx); }
                 let rect = response.rect;
+                self.receiver_overlay(ui, emulator::receiver::overlay::rect_corners(rect));
                 let hovered_at = ctx.input(|i| i.pointer.interact_pos()).and_then(|p| {
                     touch::map((p.x - rect.left(), p.y - rect.top()), (rect.width(), rect.height()), (lcd_w as u32, lcd_h as u32))
                 });
@@ -445,6 +745,11 @@ impl eframe::App for App {
                 } else if self.touching {
                     self.touching = false;
                     self.send(Input::Touch(None));
+                }
+            } else if session.shared.guest_ns.load(Ordering::Relaxed) > 3_000_000_000 {
+                if let Some(note) = dark_screen(&session.shared, "the POWER button below") {
+                    ui.add_space(12.0);
+                    ui.label(note);
                 }
             }
 
@@ -486,6 +791,37 @@ impl eframe::App for App {
         // repaint here too keeps the status line's elapsed time moving
         // even on a guest second with nothing new to draw.
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+/// What the window says before there is any firmware to run.
+fn no_firmware(model: Model) -> String {
+    format!(
+        "Download the {} firmware update from Icom's website and drop the .zip here \
+         (or type its path above), then press Start. Nothing of Icom's ships in this app.",
+        model.label()
+    )
+}
+
+/// What to say about a screen still dark three guest seconds in. A radio
+/// started from a new (blank) EEPROM comes up switched off, as a new radio
+/// does when it is first connected to power: the IC-7300, IC-9700 and
+/// IC-7610 wait for POWER, then fill the EEPROM with their own defaults.
+/// The app holds POWER for them (worker::SwitchOn) unless told not to, so
+/// the note says which: saying so beats a black window that looks like a
+/// hang. Nothing while it is still watching for standby, which is boot.
+fn dark_screen(shared: &Shared, power: &str) -> Option<String> {
+    match shared.switch_on.load(Ordering::Relaxed) {
+        worker::switch_on::WATCH => None,
+        worker::switch_on::PRESSED => Some(
+            "Switching the radio on: it was in standby, so the app held its POWER key, as you would. \
+             The screen comes on within half a minute."
+                .into(),
+        ),
+        _ => Some(format!(
+            "The screen is dark: the radio is probably switched off, as a new radio is. \
+             Hold {power} for a second to switch it on."
+        )),
     }
 }
 

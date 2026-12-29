@@ -4,13 +4,17 @@
 use parts::dstar::{Event, Receiver, slow_data};
 use rza1::spi::SpiTarget;
 
+/// The version the DSP reports at start-up (705E140's, "d.dd"): what a host
+/// that names no release gets. Each release's main program wants its own,
+/// which the update header names (`set_version`).
 pub const VERSION: &[u8; 4] = b"1.41";
 pub const REPORT_AT_NS: u64 = 100_000_000;
 const QUEUE: usize = 1024;
 
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
-#[cfg_attr(feature = "snapshot", snapshot(version = 1))]
+#[cfg_attr(feature = "snapshot", snapshot(version = 2))]
 pub struct DvDsp {
+    version: [u8; 4],
     out: [u8; QUEUE],
     head: usize,
     len: usize,
@@ -40,6 +44,7 @@ impl Default for DvDsp {
 impl DvDsp {
     pub fn new() -> Self {
         Self {
+            version: *VERSION,
             out: [0; QUEUE],
             head: 0,
             len: 0,
@@ -78,9 +83,17 @@ impl DvDsp {
         }
         true
     }
+    /// Report another version from now on ("1.32", as an update header
+    /// has it); anything not four characters long changes nothing.
+    /// Identity only: nothing the DSP does depends on it.
+    pub fn set_version(&mut self, version: &str) {
+        if let Ok(v) = <[u8; 4]>::try_from(version.as_bytes()) {
+            self.version = v;
+        }
+    }
     fn version(&mut self) {
         let mut data = [b' '; 20];
-        data[8..12].copy_from_slice(VERSION);
+        data[8..12].copy_from_slice(&self.version);
         self.queue(0, &data);
     }
     pub fn step(&mut self, now_ns: u64) {

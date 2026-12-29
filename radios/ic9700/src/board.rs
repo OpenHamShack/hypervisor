@@ -553,6 +553,21 @@ impl Board {
     /// batches; the 0x2005c324..0x2005c3dc range recorded before IC331 was
     /// modelled lies inside it) and its write stage, 0x2005c42c, compares before rewriting
     /// sectors. Sources: E1.50 disassembly; notes/ic9700-ic331.md.
+    /// The unit identities one release's Main checks at power-up, for a
+    /// host that runs any official update rather than the two cohorts
+    /// `release_peer_versions` admits (the PC emulator, which takes them
+    /// from the update's own header). `dsp` is the header's DV DSP field
+    /// with the "-000" suffix the status adds, `fpga` its FPGA field,
+    /// `sub_region` the SUB CPU's region string ("2.10-J00" for Japanese
+    /// builds, which leave that header field empty). Identities only: the
+    /// DSP, FPGA and SUB models behave as before, as 3.62/3.27's. Call it
+    /// before the guest runs; it replaces the SUB CPU model outright.
+    pub fn set_release_units(&mut self, dsp: &str, fpga: &str, sub_region: &str) {
+        self.parts.dsp.set_version(dsp);
+        self.parts.fpga.set_version(fpga);
+        self.parts.sub = SubCpu::new(sub_region, SUBCPU_VERSION);
+    }
+
     pub fn new(eeprom_image: &[u8], unix_time: i64, aux: &[&'static [u8]]) -> Board {
         let (dsp_version, fpga_version, sub_region) = release_peer_versions(aux)
             .unwrap_or((DVDSP_VERSION, FPGA_VERSION, SUBCPU_REGION));

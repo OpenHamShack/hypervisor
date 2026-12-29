@@ -12,6 +12,15 @@ use std::f64::consts::TAU;
 const RF: u32 = 14_100_000;
 const FS: usize = 48_000;
 
+/// The CPU's idle poll at `now`, which a due S-meter report answers.
+fn poll(d: &mut IfDsp, now: u64) {
+    d.enable(now, true);
+    for b in 0x8000_0000u32.to_be_bytes() {
+        d.transfer(now, b);
+    }
+    d.enable(now, false);
+}
+
 struct Measurement {
     tone: f64,
     meter: u16,
@@ -59,7 +68,7 @@ fn measure(hz: f64, level: f64, af: u8, span: u32) -> Measurement {
     assert!(count >= 9600, "codec source must produce enough PCM");
     let tone = amplitude(&pcm[count - 9600..count], hz);
     let meter = sink.dsp.level;
-    sink.dsp.step(1_000_000_000);
+    poll(sink.dsp, 1_000_000_000);
     assert!(sink.dsp.reply_waiting(1_001_000_000));
     let mut reply = 0u32;
     sink.dsp.enable(1_001_000_000, true);
@@ -171,7 +180,8 @@ fn synthetic_iq_level_ramp_reaches_the_wire_meter_without_agc_compression() {
             assert!(raw > last_raw);
         }
         let now = (step + 1) as u64 * 250_000_000;
-        sink.dsp.step(now);
+        poll(sink.dsp, now);
+        let now = now + 1_000_000;
         sink.dsp.enable(now, true);
         let mut reply = 0u32;
         for _ in 0..4 {

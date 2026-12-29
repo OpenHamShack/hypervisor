@@ -1,0 +1,18 @@
+# Stack for every thread the test harness spawns (one per #[test]) and for
+# any thread a program run through cargo spawns without its own size.
+#
+# Every radio Board carries an rza1::Soc by value, and the Soc is 1.07 MiB,
+# 0.9 MiB of it the OpenVG renderer model's fixed arrays. rza1 is no_std
+# without alloc and the hypervisor fills a static from the same
+# constructor, so Soc::new returns by value, and the compiler keeps about
+# three copies live while building one: a bare Box::new(Soc::new(..)) had
+# a 3.0 MiB frame in release and 9 MiB across the inlined chain in debug
+# (read from the functions' stack probes). The harness's default 2 MiB
+# thread therefore overflows in every test that builds a Board, before the
+# test proper has run; only the main thread and the app's explicitly sized
+# worker threads (apps/emulator/src/main.rs, 64 MiB) could build one.
+# 64 MiB matches that worker so a test sees what the app sees. Replace
+# this with in-place construction in rza1 when the Soc can be built where
+# it will live rather than copied there.
+[env]
+RUST_MIN_STACK = "67108864"

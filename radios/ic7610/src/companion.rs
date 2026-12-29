@@ -1,5 +1,9 @@
-//! Main's SCI connected to the behavioural Front CPU, not the SCIF3 peer.
+//! Main's SCI to the Front CPU. On the PC (pchost) the far end is the
+//! Front CPU's own program running on frontcpu.rs; on the Pi build it is
+//! the behavioural imitation in frontpanel.rs, which needs a private
+//! register-layout profile to say anything at all.
 use crate::frontpanel::FrontPanel;
+use parts::fpctl::Kind;
 use hv_core::mmio::IrqSink;
 use hv_core::vgic::Gic;
 use rza1::fifo::Fifo;
@@ -21,6 +25,10 @@ pub struct Sci {
     pub panel: FrontPanel,
     pub frames: u64,
     pub lost: u64,
+    /// The real Front CPU, when Main's flash carries its program.
+    #[cfg(feature = "pchost")]
+    #[cfg_attr(feature = "snapshot", snapshot(binding))]
+    pub link: Option<std::boxed::Box<crate::frontcpu::Link>>,
 }
 impl Sci {
     pub const fn new() -> Self {
@@ -38,6 +46,8 @@ impl Sci {
             panel: FrontPanel::new(),
             frames: 0,
             lost: 0,
+            #[cfg(feature = "pchost")]
+            link: None,
         }
     }
     fn irq(&self, gic: &mut Gic) {
@@ -126,6 +136,18 @@ impl Sci {
         }
     }
     pub fn run_due(&mut self, now: u64, gic: &mut Gic) {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = self.link.as_mut() {
+            link.run(now);
+            if self.regs[4] & 0x40 == 0 && self.regs[2] & 0x10 != 0
+                && let Some(b) = link.to_main(now)
+            {
+                self.regs[5] = b;
+                self.regs[4] |= 0x40;
+            }
+            self.irq(gic);
+            return;
+        }
         let before = self.panel.report().copied();
         if self.panel.step(now)
             && let (Some(before), Some(after)) = (before, self.panel.report().copied()) {
@@ -150,6 +172,10 @@ impl Sci {
         self.irq(gic);
     }
     pub fn next_event_ns(&self) -> Option<u64> {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = self.link.as_ref() {
+            return Some(link.next_event_ns(self.regs[4] & 0x40 == 0 && self.regs[2] & 0x10 != 0));
+        }
         [
             self.panel.next_event_ns(),
             (!self.rx.is_empty() && self.regs[4] & 0x40 == 0 && self.regs[2] & 0x10 != 0)
@@ -175,6 +201,13 @@ impl Sci {
                 self.regs[4] &= !0x80;
                 self.irq(gic);
                 if self.regs[2] & 0x20 != 0 {
+                    #[cfg(feature = "pchost")]
+                    if let Some(link) = self.link.as_mut() {
+                        link.from_main(now, v);
+                        self.regs[4] |= 0x84;
+                        self.irq(gic);
+                        return;
+                    }
                     self.receive(v, now);
                 }
                 self.regs[4] |= 0x84;
@@ -184,5 +217,105 @@ impl Sci {
             _ => self.regs[off as usize] = v,
         }
         self.irq(gic);
+    }
+}
+
+/// The front-panel controls, whichever Front CPU is on the far end. The
+/// real one decides for itself what a key means; this only moves its pins.
+impl Sci {
+    pub fn supports(&self, kind: Kind, id: usize) -> bool {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = &self.link {
+            return match kind {
+                Kind::Key => link.cpu.supports_key(id),
+                Kind::Encoder => id < 5,
+                Kind::Pot => id < 6,
+            };
+        }
+        self.panel.profile().is_some_and(|p| match kind {
+            Kind::Key => p.supports_key(id),
+            Kind::Encoder => p.supports_encoder(id),
+            Kind::Pot => p.supports_pot(id),
+        })
+    }
+    /// The real program reads IC251 itself (uc6528.rs); the behavioural
+    /// model only knows touch from its profile.
+    pub fn supports_touch(&self) -> bool {
+        #[cfg(feature = "pchost")]
+        if self.link.is_some() {
+            return true;
+        }
+        self.panel.supports_touch()
+    }
+    pub fn key(&mut self, now: u64, id: usize, down: bool) {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = &mut self.link {
+            // The same shared guard the behavioural model applies.
+            if down
+                && !tx_guard::panel(
+                    "key",
+                    &[crate::fpctl::TABLES.keys[id], "1"],
+                    Some(crate::fpctl::TABLES.keys[id]),
+                )
+            {
+                return;
+            }
+            link.run(now);
+            return link.cpu.key(now, id, down);
+        }
+        self.panel.key(now, id, down)
+    }
+    pub fn key_down(&self, id: usize) -> bool {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = &self.link {
+            return link.cpu.key_down(id);
+        }
+        self.panel.key_down(id)
+    }
+    pub fn turn(&mut self, now: u64, id: usize, steps: i32) {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = &mut self.link {
+            link.run(now);
+            return link.cpu.turn(now, id, steps);
+        }
+        self.panel.turn(now, id, steps)
+    }
+    pub fn pot(&mut self, now: u64, id: usize, value: u8) {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = &mut self.link {
+            link.run(now);
+            return link.cpu.pot(now, id, value);
+        }
+        self.panel.pot(now, id, value)
+    }
+    pub fn pot_value(&self, id: usize) -> Option<u8> {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = &self.link {
+            return link.cpu.pot_value(id);
+        }
+        self.panel.pot_value(id)
+    }
+    pub fn touch(&mut self, now: u64, at: Option<(i32, i32)>) {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = &mut self.link {
+            link.run(now);
+            return link.cpu.touch(now, at);
+        }
+        self.panel.touch(now, at)
+    }
+    pub fn touching(&self) -> Option<(u16, u16)> {
+        #[cfg(feature = "pchost")]
+        if let Some(link) = &self.link {
+            return link.cpu.touching();
+        }
+        self.panel.touching()
+    }
+    #[cfg(feature = "snapshot")]
+    pub fn snapshot_ready(&self) -> bool {
+        #[cfg(feature = "pchost")]
+        if self.link.is_some() {
+            return false;
+        }
+        self.panel.snapshot_ready()
     }
 }

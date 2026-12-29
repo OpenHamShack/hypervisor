@@ -18,7 +18,12 @@ dual = ["rza1/ic7610-display", "gfx3d?/ic7610-display"]
 # copy. Never on by default; brings "dual" with it, since Main and SUB only
 # make sense run together on a PC. Needs an allocator (lib.rs's `extern
 # crate alloc`) for the one composited LCD frame it hands back.
-pchost = ["dual", "dep:gfx3d", "parts/host-audio"]
+pchost = ["dual", "dep:gfx3d", "dep:rx", "parts/host-audio"]
+# Main's Ethernet carries frames (rza1's E-DMAC wire side, a LAN8710 PHY on
+# its MDIO pins) and src/lan.rs is the virtual cable behind it, so the
+# firmware's own RS-BA1 server can be reached. Off by default: hv's 7610
+# image has no network core to hand the datagrams to.
+ethernet = ["rza1/ether-wire", "hv-core/guest-net"]
 
 [dependencies]
 tx-guard = { path = "../../crates/tx-guard" }
@@ -30,6 +35,8 @@ radio3d = { path = "../../crates/radio3d" }
 # Composites SUB's VDC5 scanout for pchost; optional, "dual"'s dev-dependency
 # copy below still backs pc_run regardless of this.
 gfx3d = { path = "../../crates/gfx3d", optional = true }
+# The Front CPU's core (src/rx210.rs), run only by the PC host.
+rx = { path = "../../crates/rx", optional = true }
 
 [dev-dependencies]
 # Host examples run on armhost with our own armv7a interpreter.
@@ -50,3 +57,12 @@ crate-type = ["cdylib"]
 name = "pc_run"
 required-features = ["dual"]
 
+# Runs the Front CPU program from a private flash image; host only.
+[[example]]
+name = "front_probe"
+required-features = ["pchost"]
+
+# Finds and runs the Front CPU program in a private Main flash; host only.
+[[test]]
+name = "front_program"
+required-features = ["pchost"]

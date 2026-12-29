@@ -1,0 +1,14 @@
+#!/bin/sh
+# The AppImage's entry point. The runtime mounts the image (or, with
+# --appimage-extract-and-run, unpacks it) and sets APPDIR to that directory;
+# falling back to this script's own directory lets an unpacked AppDir be run
+# by hand too. exec, so the emulator is the process a desktop or a script
+# sees, and gets its signals; every argument passes through untouched.
+#
+# Nothing else is set up here - no LD_LIBRARY_PATH - because nothing is
+# bundled but the binary: every library it uses is the host's (build.sh says
+# why). Settings and the virtual serial port's link go where the emulator
+# always puts them ($XDG_CONFIG_HOME, else ~/.config), never into the
+# read-only image.
+here=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+exec "$here/usr/bin/ohs-emulator" "$@"

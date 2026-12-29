@@ -32,6 +32,11 @@ pub trait Machine {
     /// Run every board event due at `now_ns`.
     fn tick(&mut self, now_ns: u64);
     fn irq_line(&self) -> bool;
+    /// A wake that ends a WFI without the interrupt controller. On the
+    /// RZ/A1 a pending IRQn pin flag ends software standby whether or not
+    /// the GIC has that line enabled, and the IC-7610 parks there with its
+    /// POWER key's line armed but masked. Never true outside standby.
+    fn standby_wake(&self) -> bool { false }
     /// The next board event, or `u64::MAX` if none is scheduled.
     fn next_event_ns(&self) -> u64;
     /// A sticky device fault. Engines stop promptly after rejected MMIO.
@@ -96,11 +101,14 @@ const IDLE_STEP_NS: u64 = 100_000;
 pub struct Runner {
     pub clock: Clock,
     undefined: u32,
+    /// The CPU executed WFI/WFE and no interrupt has woken it yet. Kept
+    /// across slices: a slice ending mid-sleep must not wake the CPU.
+    waiting: bool,
 }
 
 impl Runner {
     pub fn new(instruction_ns: u64) -> Self {
-        Self { clock: Clock { instruction_ns, ..Clock::default() }, undefined: 0 }
+        Self { clock: Clock { instruction_ns, ..Clock::default() }, undefined: 0, waiting: false }
     }
 
     /// Run one slice. Returns any marks hit during it.
@@ -135,6 +143,30 @@ impl Runner {
         let end = self.clock.ns.saturating_add(slice_ns);
         let mut marks = Vec::new();
         while self.clock.ns < end {
+            // A waiting CPU sleeps until the interrupt controller's line
+            // rises (masked or not: WFI wakes either way, and with I set it
+            // simply carries on). Until 29 Dec 2026 a wait only moved time
+            // on by one idle step and then ran the CPU again. An RTOS idle
+            // loop never notices, but the IC-9700's power-off does: it
+            // stops OSTM1, writes STBCR1.STBY and executes WFI expecting to
+            // come back only through POWER's interrupt, which restarts the
+            // timer. Resumed early, it went round its 10 ms key-release
+            // wait on a stopped timer for ever, so a radio started from a
+            // blank EEPROM (which powers up "off") could never be switched on.
+            if self.waiting {
+                if self.clock.ns >= machine.next_event_ns() {
+                    machine.tick(self.clock.ns);
+                }
+                if machine.irq_line() || machine.standby_wake() {
+                    self.waiting = false;
+                } else if cooperative {
+                    return Ok((marks, true));
+                } else {
+                    let next = machine.next_event_ns();
+                    self.clock.ns = self.clock.ns.max((self.clock.ns + IDLE_STEP_NS).min(next));
+                    continue;
+                }
+            }
             self.clock.slice_end_ns = end;
             self.clock.next_ns = machine.next_event_ns();
             let exit = engine.run(&mut self.clock, machine)?;
@@ -166,6 +198,7 @@ impl Runner {
                     // let time run to the next thing that can wake it. A
                     // cooperative (paired) guest yields instead, so idle time
                     // only advances once its peer is idle too.
+                    self.waiting = true;
                     if cooperative {
                         if self.clock.ns >= machine.next_event_ns() {
                             machine.tick(self.clock.ns);

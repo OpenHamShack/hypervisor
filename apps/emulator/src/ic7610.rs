@@ -9,10 +9,11 @@
 //! the window, `sub-program.bin` (SUB's own application image, loaded
 //! straight into its RAM - it has no SPI flash of its own in this
 //! harness), `sub-flash.bin` (SUB's flash-bus resources, graphics assets
-//! and the like, up to 16 MiB), `eeprom.img` (Main's 16 KiB EEPROM),
-//! `front-panel.bin` (the private Front CPU profile; see
-//! apps/emulator/README.md for where that comes from) and an optional
-//! `addresses.cfg` (text, `key=0xHEX` lines). SUB's load and vector-base
+//! and the like, up to 16 MiB), `eeprom.img` (Main's 16 KiB EEPROM) and
+//! an optional `addresses.cfg` (text, `key=0xHEX` lines). The front panel,
+//! touch included, needs nothing extra: its own CPU's program sits in
+//! Main's flash and runs on `ic7610::rx210` (see
+//! notes/ic7610-front-cpu.md). SUB's load and vector-base
 //! addresses need no such file: `ic7610::pchost`'s doc comment explains
 //! why they are public structure, not firmware. Its *entry point* used to
 //! be this release's own fact, required in `addresses.cfg` as
@@ -27,7 +28,7 @@
 //! parks, which costs Fastest-clock speed and nothing else.
 use armhost::{Engine, Machine, Runner, armv7a::Armv7a};
 use ic7610::pchost;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -104,21 +105,38 @@ fn addresses(flash_path: &Path) -> Result<std::collections::HashMap<String, u32>
 }
 
 /// Everything beside the Main flash this radio needs that the other three
-/// don't: SUB's own program and resources, Main's EEPROM, the Front CPU
-/// profile, SUB's release-specific entry point, and the optional idle
-/// addresses.
+/// don't: SUB's own program and resources, Main's EEPROM, SUB's
+/// release-specific entry point, the RF FPGA's version, and the optional
+/// idle addresses.
 #[derive(Debug)]
 pub struct Config {
     pub sub_program: Vec<u8>,
     pub sub_flash: Vec<u8>,
     pub eeprom: Vec<u8>,
-    pub front_profile: Vec<u8>,
     pub sub_entry: u32,
+    /// "d.dd", what the RF FPGA answers when Main asks its version at
+    /// power-on. It is the release's own: Icom's update writes the FPGA's
+    /// serial flash, which opens with this record, and repeats it as the
+    /// header's fourth unit field (`crate::firmware::Release::units`). A
+    /// flat flash gives it as `rf-version=0xDDD` in addresses.cfg. `None`
+    /// leaves the FPGA answering erased digits, so Main shows its
+    /// wrong-FPGA-version dialog, as a radio would with a mismatched
+    /// FPGA; nothing of Icom's is built in to stand in for it. The RF
+    /// flash's own record (`fpga-flash.bin`, from the update's third
+    /// domain) wins over both.
+    pub rf_version: Option<String>,
     pub main_idle: Option<u32>,
     pub sub_idle: Option<u32>,
 }
 impl Config {
-    pub fn open(flash_path: &Path) -> Result<Self, String> {
+    /// `eeprom`: the app's kept EEPROM for an imported update
+    /// (crate::firmware); `None` reads `eeprom.img` beside the flash.
+    /// `release`: an imported update's facts, `None` on the flat route.
+    pub fn open(
+        flash_path: &Path,
+        eeprom: Option<Vec<u8>>,
+        release: Option<&crate::firmware::Release>,
+    ) -> Result<Self, String> {
         let sub_program = read(&flash_path.with_file_name("sub-program.bin"))?;
         if sub_program.len() > pchost::RAM.1 {
             return Err("sub-program.bin is larger than SUB's RAM".into());
@@ -127,18 +145,14 @@ impl Config {
         if sub_flash.len() > pchost::FLASH.1 {
             return Err("sub-flash.bin is larger than the 16 MiB flash-bus window".into());
         }
-        let eeprom = read(&flash_path.with_file_name("eeprom.img"))?;
+        let eeprom = match eeprom {
+            Some(kept) => kept,
+            None => read(&flash_path.with_file_name("eeprom.img"))?,
+        };
         if eeprom.len() != pchost::EEPROM_BYTES {
             return Err(format!(
                 "eeprom.img: expected a {} KiB physical EEPROM image",
                 pchost::EEPROM_BYTES >> 10
-            ));
-        }
-        let front_profile = read(&flash_path.with_file_name("front-panel.bin"))?;
-        if front_profile.len() != pchost::FRONT_PROFILE_BYTES {
-            return Err(format!(
-                "front-panel.bin: expected the {}-byte Front CPU profile",
-                pchost::FRONT_PROFILE_BYTES
             ));
         }
         let addresses = addresses(flash_path)?;
@@ -158,12 +172,34 @@ impl Config {
                 )
             })?,
         };
+        // The FPGA's own flash first, as on the radio: icomfw decodes it
+        // from the update (fpga-flash.bin) in every release held, 1.03 to
+        // 1.45. A folder imported before it did has none, and the header
+        // field, which repeats the record wherever both are known, stands
+        // in for it.
+        let from_flash = std::fs::read(flash_path.with_file_name("fpga-flash.bin"))
+            .ok()
+            .and_then(|f| f.get(..3).filter(|d| d.iter().all(u8::is_ascii_digit)).map(<[u8]>::to_vec))
+            .map(|d| format!("{}.{}{}", d[0] as char, d[1] as char, d[2] as char));
+        let rf_version = match (release, addresses.get("rf-version")) {
+            _ if from_flash.is_some() => from_flash,
+            (Some(r), _) => r.units.get(3).filter(|v| !v.is_empty()).cloned(),
+            // 0x338 is "3.38": three hex digits read as the three decimal
+            // ones, so the file keeps its one key=0xHEX form.
+            (None, Some(&v)) if v <= 0xfff && (0..3).all(|i| (v >> (4 * i)) & 0xf <= 9) => {
+                Some(format!("{}.{}{}", v >> 8, (v >> 4) & 0xf, v & 0xf))
+            }
+            (None, Some(v)) => {
+                return Err(format!("addresses.cfg: rf-version={v:#x} is not three decimal digits, e.g. 0x338"));
+            }
+            (None, None) => None,
+        };
         Ok(Self {
             sub_program,
             sub_flash,
             eeprom,
-            front_profile,
             sub_entry,
+            rf_version,
             main_idle: addresses.get("main-idle").copied(),
             sub_idle: addresses.get("sub-idle").copied(),
         })
@@ -192,7 +228,6 @@ impl Side {
         flash_image: &[u8],
         ram_image: Option<(u32, &[u8])>,
         eeprom: &[u8],
-        front_profile: Option<&[u8]>,
         cs2: *mut u8,
     ) -> Result<Self, String> {
         let mut ram = vec![0u8; pchost::RAM.1].into_boxed_slice();
@@ -214,7 +249,6 @@ impl Side {
             high.as_mut_ptr(),
             display,
             eeprom,
-            front_profile,
         );
         Ok(Self { host, ram, flash, ext, high, cs2 })
     }
@@ -244,6 +278,9 @@ impl Machine for Side {
     fn irq_line(&self) -> bool {
         pchost::irq(&self.host)
     }
+    fn standby_wake(&self) -> bool {
+        pchost::standby_wake(&self.host)
+    }
     fn next_event_ns(&self) -> u64 {
         pchost::next_event_ns(&self.host)
     }
@@ -265,6 +302,9 @@ pub struct Loaded {
     main: Side,
     sub: Side,
     _cs2: Box<[u8]>,
+    /// Main's virtual cable and router (DHCP, ARP), one per power-on like
+    /// the Boards, as the 9700's is in radio.rs.
+    cable: Box<ic7610::lan::Cable>,
 }
 impl Loaded {
     pub fn open(flash_path: &Path, config: &Config) -> Result<Self, String> {
@@ -278,15 +318,35 @@ impl Loaded {
             ));
         }
         let mut cs2 = vec![0u8; pchost::CS2.1].into_boxed_slice();
-        let mut main = Side::new(false, &flash, None, &config.eeprom, Some(&config.front_profile), cs2.as_mut_ptr())?;
+        // The front panel is the Front CPU's own program, which lives in
+        // Main's flash; a flash without it (not a 7610 dump, or a damaged
+        // one) would leave every key dead and Main complaining about its
+        // Front CPU, so say so now rather than boot to that.
+        if ic7610::lzss::front_program(&flash).is_err() {
+            return Err(format!(
+                "{}: no Front CPU program found in this flash image",
+                flash_path.display()
+            ));
+        }
+        let mut main = Side::new(
+            false,
+            &flash,
+            None,
+            &config.eeprom,
+            cs2.as_mut_ptr(),
+        )?;
         let mut sub = Side::new(
             true,
             &config.sub_flash,
             Some((pchost::SUB_LOAD, &config.sub_program)),
             &[],
-            None,
             cs2.as_mut_ptr(),
         )?;
+        if let Some(version) = &config.rf_version {
+            if !pchost::set_rf_version(&mut main.host, version) {
+                return Err(format!("the release's RF FPGA version {version:?} is not d.dd"));
+            }
+        }
         let mut main_cpu = Armv7a::new();
         main_cpu.set_cpsr(pchost::RESET_CPSR);
         main_cpu.cpu.cp15.vbar = 0;
@@ -300,7 +360,11 @@ impl Loaded {
         sub_cpu.cpu.r[13] = pchost::SUB_SP;
         unsafe { sub.map(&mut sub_cpu) };
 
-        Ok(Self { main_cpu, sub_cpu, main, sub, _cs2: cs2 })
+        Ok(Self { main_cpu, sub_cpu, main, sub, _cs2: cs2, cable: Box::default() })
+    }
+    /// Main's EEPROM as the guest has left it, for the app to keep.
+    pub fn eeprom(&self) -> Vec<u8> {
+        pchost::eeprom(&self.main.host).to_vec()
     }
     pub fn lcd_frame(&mut self) -> Option<Vec<u8>> {
         let pixels = pchost::composite(&mut self.sub.host)?;
@@ -314,6 +378,67 @@ impl Loaded {
     }
     pub fn panel_touch(&mut self, ns: u64, at: Option<(i32, i32)>) {
         pchost::panel_touch(&mut self.main.host, ns, at);
+    }
+}
+
+/// Main runs the receiver (receive::Link); SUB only draws what it sends.
+impl crate::receiver::Ears for Loaded {
+    fn rf_iq(&mut self, slice: &parts::iq::Slice, iq: &[[i16; 2]]) {
+        pchost::rf_iq(&mut self.main.host, slice, iq);
+    }
+    fn rf_spectrum(&mut self, ns: u64, start_hz: f64, bin_hz: f64, floor_dbm10: i32, dbm10: &[i16]) {
+        pchost::rf_spectrum(&mut self.main.host, ns, start_hz, bin_hz, floor_dbm10, dbm10);
+    }
+    fn rf_off(&mut self) {
+        pchost::rf_off(&mut self.main.host);
+    }
+}
+
+/// Main owns the panel (the Front CPU's SCI); the display side has none.
+/// Main owns both CI-V UARTs; SUB is the display.
+impl crate::interfaces::Wires for Loaded {
+    fn civ_feed(&mut self, wire: crate::interfaces::Wire, data: &[u8]) -> usize {
+        match wire {
+            crate::interfaces::Wire::Remote => pchost::civ_feed(&mut self.main.host, data),
+            crate::interfaces::Wire::Usb => pchost::usb_civ_feed(&mut self.main.host, data),
+        }
+    }
+    fn civ_take(&mut self, wire: crate::interfaces::Wire) -> Option<u8> {
+        match wire {
+            crate::interfaces::Wire::Remote => pchost::civ_take(&mut self.main.host),
+            crate::interfaces::Wire::Usb => pchost::usb_civ_take(&mut self.main.host),
+        }
+    }
+    fn net(&mut self, _ns: u64, rings: &crate::interfaces::udp::Rings, up: bool) {
+        // The 9700's budget (radio.rs): RS-BA1 needs far less per slice.
+        const BUDGET: usize = 64;
+        pchost::lan_service(&mut self.main.host, &mut self.cable, up, &rings.from_guest, &rings.to_guest, BUDGET);
+    }
+}
+
+impl crate::worker::FrontPanel for Loaded {
+    fn key(&mut self, ns: u64, id: usize, down: bool) {
+        self.panel_key(ns, id, down);
+    }
+    fn turn(&mut self, ns: u64, id: usize, n: i32) {
+        self.panel_turn(ns, id, n);
+    }
+    fn touch(&mut self, ns: u64, at: Option<(i32, i32)>) {
+        self.panel_touch(ns, at);
+    }
+    fn pot(&mut self, ns: u64, id: usize, value: u8) {
+        pchost::panel_pot(&mut self.main.host, ns, id, value);
+    }
+    fn pot_value(&mut self, id: usize) -> Option<u8> {
+        pchost::panel_pot_value(&mut self.main.host, id)
+    }
+    fn leds(&mut self) -> radio3d::leds::Leds {
+        pchost::panel_leds(&mut self.main.host)
+    }
+    /// Main's: it owns POWER (PWRK, IRQ6) and sleeps in software standby
+    /// when off, as `pchost::standby_wake` models; SUB is only the display.
+    fn in_standby(&mut self) -> bool {
+        self.main.host.board.soc.dev.cpg.software_standby()
     }
 }
 
@@ -333,19 +458,42 @@ fn advance(ns: u64, quantum: u64, clocks: [u64; 2], parked: [bool; 2], deadlines
     .min(end)
 }
 
-/// Mirrors `worker::run_inner`'s loop, for two engines instead of one. No
-/// audio: neither CPU's Board has a speaker sink wired up for this radio
-/// yet, so it stays silent like the 7300 and 9700.
-pub fn run(
-    flash_path: PathBuf,
+/// Mirrors `worker::run_inner`'s loop, for two engines instead of one.
+/// The speaker is Main's (its Board's audio mix, which the Receiver feeds).
+pub fn run<O>(
+    prepared: crate::firmware::Prepared,
+    speed: Speed,
+    input: Receiver<Input>,
+    shared: &Shared,
+    wake: &impl Fn(),
+    open_output: impl Fn(std::sync::Arc<std::sync::Mutex<crate::audio_buffer::Buffer>>) -> Result<O, String>,
+) -> Result<(), String> {
+    let kept = prepared.kept_eeprom(crate::radio::Model::Ic7610)?;
+    let config =
+        Config::open(&prepared.flash, kept.as_ref().map(|(_, e)| e.clone()), prepared.release.as_ref())?;
+    let mut loaded = Loaded::open(&prepared.flash, &config)?;
+    let mut keeper = kept.map(|(path, e)| crate::firmware::Keeper::new(path, e));
+    // As worker::run_inner: whatever ends the run, the settings are kept.
+    let result = run_loop(&mut loaded, &config, speed, input, shared, wake, open_output, &mut keeper);
+    if let Some(keeper) = &mut keeper {
+        keeper.offer(loaded.eeprom())?;
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_loop<O>(
+    loaded: &mut Loaded,
+    config: &Config,
     mut speed: Speed,
     input: Receiver<Input>,
     shared: &Shared,
     wake: &impl Fn(),
+    open_output: impl Fn(std::sync::Arc<std::sync::Mutex<crate::audio_buffer::Buffer>>) -> Result<O, String>,
+    keeper: &mut Option<crate::firmware::Keeper>,
 ) -> Result<(), String> {
-    let config = Config::open(&flash_path)?;
+    let mut speaker = crate::worker::Speaker::new(open_output);
     let mut instruction_ns = speed.instruction_ns(crate::radio::Model::Ic7610);
-    let mut loaded = Loaded::open(&flash_path, &config)?;
     let mut main_runner = Runner::new(instruction_ns);
     let mut sub_runner = Runner::new(instruction_ns);
     shared.running.store(true, Ordering::Relaxed);
@@ -375,24 +523,38 @@ pub fn run(
     // loop and unrelated to this one's two-CPU handshake.
     const STEP_QUANTUM_NS: u64 = 4_000;
     let mut ns = 0u64;
+    let mut scheduled = crate::worker::Scheduled::default();
+    let switch_on = crate::worker::SwitchOn::new(crate::radio::Model::Ic7610);
+    let hub = shared.hub.lock().unwrap().clone();
+    if let Some(hub) = &hub {
+        hub.begin_session();
+    }
+    let receiver = shared.receiver.lock().unwrap().clone();
 
     loop {
         loop {
-            match input.try_recv() {
-                Ok(Input::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
-                Ok(Input::Key(id, down)) => loaded.panel_key(ns, id, down),
-                Ok(Input::Turn(id, n)) => loaded.panel_turn(ns, id, n),
-                Ok(Input::Touch(at)) => loaded.panel_touch(ns, at),
-                Ok(Input::SetSpeed(s)) => {
+            let got = input.try_recv().map(|i| {
+                switch_on.seen(&i, &shared.switch_on);
+                scheduled.apply(ns, i, loaded)
+            });
+            match got {
+                Ok(None) => {}
+                Ok(Some(Input::Stop)) | Err(TryRecvError::Disconnected) => return Ok(()),
+                Ok(Some(Input::SetSpeed(s))) => {
                     speed = s;
+                    shared.audio.lock().unwrap().set_speed(s);
                     epoch = (Instant::now(), ns);
                     instruction_ns = speed.instruction_ns(crate::radio::Model::Ic7610);
                     main_runner.clock.instruction_ns = instruction_ns;
                     sub_runner.clock.instruction_ns = instruction_ns;
                 }
+                Ok(Some(_)) => {}
                 Err(TryRecvError::Empty) => break,
             }
         }
+        switch_on.check(ns, &shared.switch_on, &mut scheduled, loaded);
+        scheduled.due(ns, loaded);
+        speaker.device(shared);
 
         let target = ns + SLICE_NS;
         while ns < target {
@@ -428,6 +590,14 @@ pub fn run(
             );
         }
 
+        // Once per slice, as worker::run_loop: Main's UARTs, between quanta.
+        if let Some(hub) = &hub {
+            hub.service(loaded, ns);
+        }
+        if let Some(receiver) = &receiver {
+            receiver.service(crate::radio::Model::Ic7610, loaded, hub.as_deref(), ns);
+        }
+        speaker.drain(shared, |out| pchost::pcm(&mut loaded.main.host, out));
         shared.guest_ns.store(ns, Ordering::Relaxed);
         if window.0.elapsed() >= Duration::from_secs(2) {
             let wall = window.0.elapsed().as_secs_f64();
@@ -438,7 +608,11 @@ pub fn run(
         if let Some(frame) = loaded.lcd_frame() {
             *shared.pixels.lock().unwrap() = Some(frame);
         }
+        *shared.panel.lock().unwrap() = crate::worker::PanelState::read(loaded, ic7610::fpctl::TABLES.pots.len());
         wake();
+        if let Some(keeper) = keeper.as_mut().filter(|k| k.due()) {
+            keeper.offer(loaded.eeprom())?;
+        }
 
         if speed.paced() {
             std::thread::sleep(
@@ -464,15 +638,15 @@ mod tests {
     /// A synthetic screen, set up directly on SUB's Board the way its
     /// firmware would (VDC5's GR2 plane in SUB's own RAM): proves
     /// `Loaded::lcd_frame` reaches the composited picture through
-    /// `pchost::composite` with no firmware involved. Flash, EEPROM and
-    /// the Front profile are all zero/empty; Main never runs.
+    /// `pchost::composite` with no firmware involved. Flash and EEPROM are
+    /// empty; Main never runs.
     #[test]
     fn decodes_a_synthetic_framebuffer_through_subs_board() {
         std::thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(|| {
                 let mut cs2 = vec![0u8; pchost::CS2.1].into_boxed_slice();
-                let mut sub = Side::new(true, &[], None, &[], None, cs2.as_mut_ptr()).unwrap();
+                let mut sub = Side::new(true, &[], None, &[], cs2.as_mut_ptr()).unwrap();
                 let (w, h) = (pchost::LCD_WIDTH, pchost::LCD_HEIGHT);
                 let base = pchost::RAM.0 + 0x10_0000;
                 let fb = &mut sub.ram[0x10_0000..][..w * h * 2];
@@ -513,8 +687,8 @@ mod tests {
             .unwrap();
     }
 
-    /// Companion files beside the flash are all required, and refused by
-    /// name, before any Board is built; no firmware is involved.
+    /// Companion files beside the flash are required, and refused by name,
+    /// before any Board is built. No firmware is involved.
     #[test]
     fn refuses_missing_companions_with_a_useful_message() {
         let dir = std::env::temp_dir().join(format!("ohs-ic7610-cfg-{}", std::process::id()));
@@ -522,23 +696,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let flash = dir.join("flash.bin");
         std::fs::write(&flash, vec![0u8; pchost::FLASH.1]).unwrap();
-        assert!(Config::open(&flash).unwrap_err().contains("sub-program.bin"));
+        assert!(Config::open(&flash, None, None).unwrap_err().contains("sub-program.bin"));
         std::fs::write(dir.join("sub-program.bin"), vec![0u8; 16]).unwrap();
-        assert!(Config::open(&flash).unwrap_err().contains("sub-flash.bin"));
+        assert!(Config::open(&flash, None, None).unwrap_err().contains("sub-flash.bin"));
         std::fs::write(dir.join("sub-flash.bin"), vec![0u8; 16]).unwrap();
-        assert!(Config::open(&flash).unwrap_err().contains("eeprom.img"));
+        assert!(Config::open(&flash, None, None).unwrap_err().contains("eeprom.img"));
         std::fs::write(dir.join("eeprom.img"), vec![0u8; 100]).unwrap();
-        assert!(Config::open(&flash).unwrap_err().contains("16 KiB"));
+        assert!(Config::open(&flash, None, None).unwrap_err().contains("16 KiB"));
         std::fs::write(dir.join("eeprom.img"), vec![0u8; pchost::EEPROM_BYTES]).unwrap();
-        assert!(Config::open(&flash).unwrap_err().contains("front-panel.bin"));
-        std::fs::write(dir.join("front-panel.bin"), vec![0u8; pchost::FRONT_PROFILE_BYTES]).unwrap();
-        let err = Config::open(&flash).unwrap_err();
+        let err = Config::open(&flash, None, None).unwrap_err();
         assert!(err.contains("addresses.cfg"), "{err}");
         std::fs::write(dir.join("addresses.cfg"), "main-idle=0x20001000\n").unwrap();
-        let err = Config::open(&flash).unwrap_err();
+        let err = Config::open(&flash, None, None).unwrap_err();
         assert!(err.contains("sub-entry"), "{err}");
         std::fs::write(dir.join("addresses.cfg"), "sub-entry=0x20005040\n").unwrap();
-        let config = Config::open(&flash).unwrap();
+        let config = Config::open(&flash, None, None).unwrap();
         assert_eq!(config.sub_entry, 0x2000_5040);
         assert_eq!(config.main_idle, None);
         std::fs::write(
@@ -546,7 +718,7 @@ mod tests {
             "sub-entry=0x20005040\nmain-idle=0x20001000\nsub-idle=0x20002000\n",
         )
         .unwrap();
-        let config = Config::open(&flash).unwrap();
+        let config = Config::open(&flash, None, None).unwrap();
         assert_eq!(config.main_idle, Some(0x2000_1000));
         assert_eq!(config.sub_idle, Some(0x2000_2000));
         let _ = std::fs::remove_dir_all(&dir);
@@ -596,11 +768,60 @@ mod tests {
         std::fs::write(dir.join("sub-program.bin"), &sub_program).unwrap();
         std::fs::write(dir.join("sub-flash.bin"), vec![0u8; 16]).unwrap();
         std::fs::write(dir.join("eeprom.img"), vec![0u8; pchost::EEPROM_BYTES]).unwrap();
-        std::fs::write(dir.join("front-panel.bin"), vec![0u8; pchost::FRONT_PROFILE_BYTES]).unwrap();
         // No addresses.cfg at all.
-        let config = Config::open(&flash).unwrap();
+        let config = Config::open(&flash, None, None).unwrap();
         assert_eq!(config.sub_entry, 0x2000_5040);
         assert_eq!(config.main_idle, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The RF FPGA answers with the release's own version: its decoded
+    /// flash's record, else an imported update's fourth unit field, or a
+    /// flat flash's `rf-version`, and
+    /// with nothing of Icom's when neither says. Synthetic files only.
+    #[test]
+    fn the_rf_fpga_version_comes_from_the_release() {
+        let dir = std::env::temp_dir().join(format!("ohs-ic7610-cfg-rf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let flash = dir.join("flash.bin");
+        std::fs::write(&flash, vec![0u8; pchost::FLASH.1]).unwrap();
+        std::fs::write(dir.join("sub-program.bin"), vec![0u8; 16]).unwrap();
+        std::fs::write(dir.join("sub-flash.bin"), vec![0u8; 16]).unwrap();
+        std::fs::write(dir.join("eeprom.img"), vec![0u8; pchost::EEPROM_BYTES]).unwrap();
+        let cfg = |text: &str| {
+            std::fs::write(dir.join("addresses.cfg"), format!("sub-entry=0x20005040\n{text}")).unwrap();
+        };
+        let release = |units: &[&str]| crate::firmware::Release {
+            md5: String::new(),
+            version: "9.99".into(),
+            region: String::new(),
+            units: units.iter().map(|u| u.to_string()).collect(),
+            wlan_versions: None,
+        };
+        cfg("");
+        assert_eq!(Config::open(&flash, None, None).unwrap().rf_version, None);
+        let r = release(&["1.00-000", "2.00-000", "3.00", "4.56"]);
+        assert_eq!(Config::open(&flash, None, Some(&r)).unwrap().rf_version.as_deref(), Some("4.56"));
+        // An imported release that says nothing is not given one either,
+        // and the release wins over a stray addresses.cfg line.
+        cfg("rf-version=0x123\n");
+        assert_eq!(Config::open(&flash, None, Some(&r)).unwrap().rf_version.as_deref(), Some("4.56"));
+        let r = release(&["1.00-000", "2.00-000", "3.00", ""]);
+        assert_eq!(Config::open(&flash, None, Some(&r)).unwrap().rf_version, None);
+        assert_eq!(Config::open(&flash, None, None).unwrap().rf_version.as_deref(), Some("1.23"));
+        cfg("rf-version=0x1a3\n");
+        assert!(Config::open(&flash, None, None).unwrap_err().contains("rf-version"));
+        cfg("rf-version=0x1234\n");
+        assert!(Config::open(&flash, None, None).unwrap_err().contains("rf-version"));
+        // The RF flash's own record wins; an erased one says nothing.
+        cfg("rf-version=0x123\n");
+        std::fs::write(dir.join("fpga-flash.bin"), b"31301050\xff\xff").unwrap();
+        let r = release(&["1.00-000", "2.00-000", "3.00", "4.56"]);
+        assert_eq!(Config::open(&flash, None, Some(&r)).unwrap().rf_version.as_deref(), Some("3.13"));
+        assert_eq!(Config::open(&flash, None, None).unwrap().rf_version.as_deref(), Some("3.13"));
+        std::fs::write(dir.join("fpga-flash.bin"), [0xffu8; 16]).unwrap();
+        assert_eq!(Config::open(&flash, None, Some(&r)).unwrap().rf_version.as_deref(), Some("4.56"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -618,14 +839,14 @@ mod tests {
     /// `Speed::RealTime` is paced to roughly 1x, `Speed::Fastest`/
     /// `Speed::Faithful` are not.
     fn boot_to_40_guest_s(speed: Speed, wall_budget: Duration) {
-        let flash = PathBuf::from(std::env::var_os("ICOM7610_FLASH").expect("ICOM7610_FLASH"));
+        let flash = crate::firmware::Prepared::flat(std::env::var_os("ICOM7610_FLASH").expect("ICOM7610_FLASH").into());
         let shared = std::sync::Arc::new(Shared::default());
         let seen = shared.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(move || {
-                if let Err(e) = run(flash, speed, rx, &seen, &|| {}) {
+                if let Err(e) = run(flash, speed, rx, &seen, &|| {}, |_| -> Result<(), String> { panic!("a muted test never opens an audio device") }) {
                     *seen.error.lock().unwrap() = Some(e);
                 }
                 seen.running.store(false, Ordering::Relaxed);
@@ -654,6 +875,186 @@ mod tests {
     #[ignore = "requires ICOM7610_FLASH; run with --nocapture"]
     fn boots_to_the_main_screen_at_fastest() {
         boot_to_40_guest_s(Speed::Fastest, Duration::from_secs(60));
+    }
+
+    /// The production loop under test, for the panel tests below: a worker
+    /// running `run` on `ICOM7610_FLASH` at Fastest, which the test feeds
+    /// panel input and watches through `Shared`.
+    struct Session {
+        shared: std::sync::Arc<Shared>,
+        tx: std::sync::mpsc::Sender<Input>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Session {
+        fn start() -> Self {
+            let flash = crate::firmware::Prepared::flat(std::env::var_os("ICOM7610_FLASH").expect("ICOM7610_FLASH").into());
+            let shared = std::sync::Arc::new(Shared::default());
+            let seen = shared.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn(move || {
+                    if let Err(e) = run(flash, Speed::Fastest, rx, &seen, &|| {}, |_| -> Result<(), String> { panic!("a muted test never opens an audio device") }) {
+                        *seen.error.lock().unwrap() = Some(e);
+                    }
+                    seen.running.store(false, Ordering::Relaxed);
+                })
+                .unwrap();
+            Self { shared, tx, worker: Some(worker) }
+        }
+        /// Runs on for `seconds` of guest time from now.
+        fn wait(&self, seconds: f64) {
+            let until = self.shared.guest_ns.load(Ordering::Relaxed) + (seconds * 1e9) as u64;
+            let start = Instant::now();
+            while self.shared.guest_ns.load(Ordering::Relaxed) < until {
+                if let Some(e) = self.shared.error.lock().unwrap().as_ref() {
+                    panic!("{e}");
+                }
+                assert!(start.elapsed() < Duration::from_secs(300), "worker stalled");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        /// MAIN's frequency readout, the big digits on the left half of
+        /// the operate screen. Compared, never read: equal crops are the
+        /// same frequency, so no OCR (and no firmware knowledge) is needed.
+        fn frequency(&self) -> Vec<u8> {
+            self.crop(100..380, 185..238)
+        }
+        /// A key held for `seconds`, as for FILTER's one-second hold.
+        fn hold(&self, name: &str, seconds: f64) {
+            let id = ic7610::fpctl::TABLES.lookup(parts::fpctl::Kind::Key, name).unwrap();
+            self.tx.send(Input::Key(id, true)).unwrap();
+            self.wait(seconds);
+            self.tx.send(Input::Key(id, false)).unwrap();
+            self.wait(1.5);
+        }
+        fn key(&self, name: &str) {
+            let id = ic7610::fpctl::TABLES.lookup(parts::fpctl::Kind::Key, name).unwrap();
+            self.tx.send(Input::Key(id, true)).unwrap();
+            self.wait(0.2);
+            self.tx.send(Input::Key(id, false)).unwrap();
+            self.wait(1.5);
+        }
+        /// A finger on screen pixel (x, y) for 0.3 s, then lifted.
+        fn tap(&self, x: i32, y: i32) {
+            self.tx.send(Input::Touch(Some((x, y)))).unwrap();
+            self.wait(0.3);
+            self.tx.send(Input::Touch(None)).unwrap();
+            self.wait(1.5);
+        }
+        /// One rectangle of the current frame, for comparing.
+        fn crop(&self, x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> Vec<u8> {
+            let frame = self.shared.pixels.lock().unwrap().clone().expect("a frame");
+            let w = pchost::LCD_WIDTH;
+            y.flat_map(|y| frame[(y * w + x.start) * 4..(y * w + x.end) * 4].to_vec()).collect()
+        }
+        fn turn(&self, name: &str, n: i32) {
+            let id = ic7610::fpctl::TABLES.lookup(parts::fpctl::Kind::Encoder, name).unwrap();
+            self.tx.send(Input::Turn(id, n)).unwrap();
+            self.wait(1.5);
+        }
+    }
+    impl Drop for Session {
+        fn drop(&mut self) {
+            let _ = self.tx.send(Input::Stop);
+            let _ = self.worker.take().map(|w| w.join());
+        }
+    }
+
+    /// The real Front CPU program, running on the RX210 model, is the
+    /// whole panel: it boots Main to the operate screen with no
+    /// front-panel.bin, a dial step changes MAIN's frequency and the same
+    /// number of steps back restores it, and a band key changes band and
+    /// its partner key returns. Left alone, the readout does not move -
+    /// a wrong mux select order or encoder wiring would show as phantom
+    /// presses or a drifting dial here. The PBT rings must move PBT1
+    /// (inner) and PBT2 (outer) as the FILTER screen shows them, up for
+    /// a positive turn. Give it a folder with no
+    /// front-panel.bin to prove the profile is not involved.
+    #[test]
+    #[ignore = "requires ICOM7610_FLASH; run with --nocapture"]
+    fn the_front_cpu_program_drives_the_dial_and_keys() {
+        let s = Session::start();
+        s.wait(40.0);
+        let home = s.frequency();
+        s.wait(3.0);
+        assert!(s.frequency() == home, "frequency moved with no input");
+        s.turn("MAIN_DIAL", 5);
+        let turned = s.frequency();
+        assert!(turned != home, "five dial detents did not change the frequency");
+        s.turn("MAIN_DIAL", -5);
+        assert!(s.frequency() == home, "five detents back did not restore it");
+        s.key("BAND_7");
+        assert!(s.frequency() != home, "the 7 MHz band key did nothing");
+        s.key("BAND_14");
+        assert!(s.frequency() == home, "the 14 MHz band key did not return");
+        // MENU (the end of KI1's resistor chain) opens the menu screen
+        // over the operate screen; EXIT closes it again.
+        let screen = s.crop(0..800, 0..480);
+        s.key("MENU");
+        assert!(s.crop(0..800, 0..480) != screen, "MENU did nothing");
+        s.key("EXIT");
+        assert!(s.crop(0..800, 0..480) == screen, "EXIT did not close the menu");
+        // TWIN PBT (Basic Manual 4-3): the inner ring is PBT1, the outer
+        // PBT2. Holding FILTER opens the FILTER screen, which draws a bar
+        // for each, PBT1's row above PBT2's, so which ring moves which PBT
+        // is read off the radio's own screen; a bar moving right is that
+        // edge moving up (SFT goes positive, BW narrows).
+        let bar = |y: usize| {
+            let row = s.crop(153..438, y..y + 1);
+            let lit: Vec<usize> = (0..row.len() / 4).filter(|&x| row[x * 4..x * 4 + 3] != [0, 0, 0]).collect();
+            lit.iter().sum::<usize>() as f64 / lit.len().max(1) as f64
+        };
+        let (pbt1, pbt2) = (|| bar(430), || bar(449));
+        s.hold("FILTER", 1.5);
+        let (one, two) = (pbt1(), pbt2());
+        s.turn("PBT_IN", 5);
+        assert!(pbt1() > one, "the inner ring turned up did not move PBT1 up");
+        assert!(pbt2() == two, "the inner ring moved PBT2");
+        s.turn("PBT_IN", -5);
+        assert!(pbt1() == one, "the inner ring back did not restore PBT1");
+        s.turn("PBT_OUT", 5);
+        assert!(pbt2() > two, "the outer ring turned up did not move PBT2 up");
+        assert!(pbt1() == one, "the outer ring moved PBT1");
+        // One spin through the centre stops there: Main (or the Front
+        // CPU program) holds PBT at centre for the rest of a continuous
+        // turn, observed on 1.45, so going past it takes two turns.
+        s.turn("PBT_OUT", -10);
+        assert!(pbt2() == two, "a spin from +5 to -5 did not stop at the centre");
+        s.turn("PBT_OUT", -5);
+        assert!(pbt2() < two, "the outer ring turned down did not move PBT2 down");
+        s.turn("PBT_OUT", 5);
+        assert!(pbt2() == two, "PBT2 not back at centre");
+        s.key("EXIT");
+        assert!(s.crop(0..800, 0..480) == screen, "EXIT did not close the FILTER screen");
+    }
+
+    /// Touch goes through the Front CPU program too: it reads IC251 (the
+    /// UC6528 model) and reports the position to Main, which hit-tests it.
+    /// ATT and AGC are soft keys in the operate screen's left-hand column
+    /// (see a snapshot); tapping ATT twice must change its
+    /// key both times (it steps through its settings), tapping AGC must
+    /// change AGC's and leave ATT's alone, and none of it may move the
+    /// frequency. Pixels are compared, not read. No front-panel.bin is
+    /// involved: the app no longer reads one.
+    #[test]
+    #[ignore = "requires ICOM7610_FLASH; run with --nocapture"]
+    fn a_tap_reaches_main_through_the_front_cpu() {
+        let s = Session::start();
+        s.wait(40.0);
+        let att = || s.crop(4..82, 132..188);
+        let agc = || s.crop(4..82, 256..312);
+        let (home, att0, agc0) = (s.frequency(), att(), agc());
+        s.tap(40, 160);
+        let att1 = att();
+        assert!(att1 != att0, "tapping ATT did not change it");
+        s.tap(40, 160);
+        assert!(att() != att1 && att() != att0, "a second ATT tap did not step it again");
+        let att2 = att();
+        s.tap(40, 284);
+        assert!(agc() != agc0, "tapping AGC did not change it");
+        assert!(att() == att2, "tapping AGC changed ATT");
+        assert!(s.frequency() == home, "taps moved the frequency");
     }
 
     /// `Faithful` rather than `RealTime`: same 2 ns instruction clock

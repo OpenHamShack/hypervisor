@@ -33,7 +33,7 @@ pub static CONTROLS: [Control; 22] = [
         min: [-0.09215626, 0.053655323, 0.0000051768025],
         max: [-0.07714533, 0.06866359, 0.010501001],
         r_in: 0.0,
-        r_out: 0.0,
+        r_out: 0.0075129457,
         detents_per_rev: 0,
         range_deg: 0.0,
     },
@@ -268,10 +268,10 @@ pub static CONTROLS: [Control; 22] = [
         node: 6,
         pivot: [0.07717, 0.01941, 0.0],
         axis: [0.0, 0.0, 1.0],
-        min: [0.058160864, 0.0004036821, 0.000036459194],
-        max: [0.096179135, 0.038509753, 0.022451121],
+        min: [0.058160864, 0.0004036821, 0.000004336947],
+        max: [0.096179135, 0.03841737, 0.016001008],
         r_in: 0.0,
-        r_out: 0.019157846,
+        r_out: 0.019016152,
         detents_per_rev: 50,
         range_deg: 0.0,
     },
@@ -285,7 +285,7 @@ pub static CONTROLS: [Control; 22] = [
         min: [-0.09215626, 0.053655323, 0.0000051768025],
         max: [-0.07714533, 0.06866359, 0.010501001],
         r_in: 0.0,
-        r_out: 0.0,
+        r_out: 0.0075129457,
         detents_per_rev: 24,
         range_deg: 0.0,
     },
@@ -345,7 +345,10 @@ pub static UNMATCHED: [(&str, &str); 1] = [
     ("PTT", "the HM-243 speaker-microphone's PTT; the 705 has no microphone or PTT on its front"),
 ];
 
-/// The asset itself (notes/radio-asset.md), 5747562 bytes.
+/// The asset itself (notes/radio-asset.md), 5785642 bytes.
+/// Behind the off-by-default `model3d` feature: the textures are the maker's panel,
+/// photographed and baked, so a published build (apps/emulator) leaves it off and loads
+/// a model file at run time instead. The table above needs nothing from it.
 #[cfg(feature = "model3d")]
 pub static ASSET: &[u8] = include_bytes!("../asset/ic705.ihvm");
 #[cfg(not(feature = "model3d"))]

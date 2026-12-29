@@ -46,9 +46,9 @@ impl GuestMem for Memory {
 }
 #[test]
 fn paired_boards_restore_pending_cs2_strobe_and_independent_soc_state() {
-    let mut main = Box::new(Board::new(&[], 0, &[]));
+    let mut main = Board::new(&[], 0, &[]);
     main.use_shared_cs2();
-    let mut sub = Box::new(Board::new_display());
+    let mut sub = Board::new_display();
     let mut mem = Memory {
         ram: vec![0; 4096],
         cs2: vec![0; CS2_SIZE],
@@ -70,9 +70,9 @@ fn paired_boards_restore_pending_cs2_strobe_and_independent_soc_state() {
     let a = encode(&main);
     let s = encode(&sub);
     let shared = mem.cs2.clone();
-    let mut restored_main = Box::new(Board::new(&[], 1, &[]));
+    let mut restored_main = Board::new(&[], 1, &[]);
     restored_main.use_shared_cs2();
-    let mut restored_sub = Box::new(Board::new_display());
+    let mut restored_sub = Board::new_display();
     restored_main.load(&mut &a[..]).unwrap();
     restored_sub.load(&mut &s[..]).unwrap();
     let mut restored_mem = mem.clone();

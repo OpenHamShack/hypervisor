@@ -39,6 +39,14 @@ fn version_and_length_framed_full_duplex_with_ff_payload() {
     assert_eq!(drain(&mut d)[0][0], 0);
 }
 #[test]
+fn the_version_report_carries_the_version_a_release_names() {
+    let mut d = DvDsp::new();
+    d.set_version("1.32");
+    d.set_version("1.4");
+    d.step(REPORT_AT_NS);
+    assert_eq!(&drain(&mut d)[0][9..13], b"1.32");
+}
+#[test]
 fn receiver_reports_header_opaque_ambe_slow_data_and_end() {
     let mut d = DvDsp::new();
     let mut reports = Vec::new();

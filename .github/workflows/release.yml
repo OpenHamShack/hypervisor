@@ -1,8 +1,8 @@
 name: release
 
-# Build the desktop app and the PC emulator for Linux and Windows and attach the binaries to a
-# GitHub Release. Runs when a vX.Y.Z tag is pushed; can also be dispatched by
-# hand against an existing tag. Each runner builds natively for its own host.
+# Build the desktop app and the PC emulator for Linux and Windows, and the PC emulator as a
+# Linux AppImage, and attach them all to a GitHub Release. Runs when a vX.Y.Z tag is pushed;
+# can also be dispatched by hand against an existing tag. Each runner builds natively for its own host.
 #
 # macOS (Apple Silicon) is built separately on a Mac and uploaded to the same
 # release with tools/mac-release.sh, because GitHub-hosted macOS runners are not
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build and release (e.g. v0.1.0)'
+        description: 'Existing tag to build and release (e.g. v0.3.0)'
         required: true
 
 # The organization restricts the built-in GITHUB_TOKEN to read-only, so the
@@ -97,9 +97,39 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The PC emulator as one Linux AppImage that runs back to Debian 11 / Ubuntu 22.04
+  # (glibc 2.31), unlike the tarball above, which needs the runner's glibc 2.39. The build
+  # runs inside the same pinned Debian 11 image tools/appimage/build.sh uses locally, so CI
+  # and a local build give the same glibc floor; build.sh refuses to package a binary that
+  # names a home folder, carries any but the unbranded bodies (tools/emu_bodies_check.py) or
+  # needs glibc above 2.31. podman is preinstalled on GitHub's Ubuntu runners and runs
+  # rootless, so the build's files stay the runner user's (docker would leave them root's).
+  appimage:
+    name: Linux AppImage (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the AppImage in Debian 11
+        # Caches, the pinned appimagetool and runtime, and the AppDir go to the runner's temp
+        # directory; the AppImage and the linking survey (NEEDED libraries, newest glibc
+        # symbol) to dist/.
+        env:
+          APPIMAGE_WORK: ${{ runner.temp }}/emu-appimage
+        run: tools/appimage/build.sh dist
+      - name: Show the linking survey
+        run: cat dist/survey.txt
+      # Only the AppImage goes to the release; the survey stays in this job's log above, so
+      # the release job's dist/* does not pick up a stray survey.txt.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
+
   release:
     name: publish release
-    needs: build
+    needs: [build, appimage]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

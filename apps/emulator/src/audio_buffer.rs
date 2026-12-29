@@ -17,6 +17,9 @@ pub struct Buffer {
     volume: f32,
     speed: Speed,
     pub error: Option<String>,
+    /// Times the speaker ran dry while playing (a gap you hear), counted
+    /// for `Starved`.
+    pub underruns: u64,
 }
 impl Default for Buffer {
     fn default() -> Self {
@@ -28,6 +31,7 @@ impl Default for Buffer {
             volume: 0.5,
             speed: Speed::Fastest,
             error: None,
+            underruns: 0,
         }
     }
 }
@@ -91,6 +95,7 @@ impl Buffer {
         let step = RATE / output_rate.max(1) as f64;
         let consume = (self.phase + step).floor() as usize;
         if self.samples.len() < (consume + 1).max(2) {
+            self.underruns += 1;
             self.clear();
             return 0.0;
         }
@@ -101,6 +106,45 @@ impl Buffer {
         self.samples.drain(..consume);
         self.phase -= consume as f64;
         (value / 32768.0) as f32 * self.volume
+    }
+}
+
+/// Whether this PC keeps up with live sound, judged from the speaker's
+/// underruns over the last few seconds and the clock's own rate. A PC that
+/// cannot run the radio at real time starves the speaker every 60 ms
+/// prebuffer, which sounds like a motorboat rather than a radio; the
+/// window then says so (`NOTE`) rather than leaving it to sound broken.
+#[derive(Default)]
+pub struct Starved {
+    window_start_s: f64,
+    window_count: u64,
+    starved: bool,
+}
+
+impl Starved {
+    /// Seconds over which underruns are counted.
+    const WINDOW_S: f64 = 5.0;
+    /// More than this many in a window is breaking up, not one hiccup
+    /// (a window being dragged, a disk stall).
+    const ALLOWED: u64 = 2;
+    /// A clock below this is too slow for the prebuffer to cover.
+    const SLOWEST_RTF: f64 = 0.95;
+    pub const NOTE: &'static str = "Too slow for live audio on this PC: the sound breaks up";
+
+    /// `now_s`: any monotonic seconds; `underruns`: Buffer::underruns;
+    /// `rtf`: the clock's rate against wall time, when known. True while
+    /// the note should show.
+    pub fn observe(&mut self, now_s: f64, underruns: u64, rtf: Option<f64>, playing: bool) -> bool {
+        if !playing {
+            *self = Self { window_start_s: now_s, window_count: underruns, starved: false };
+            return false;
+        }
+        if now_s - self.window_start_s >= Self::WINDOW_S {
+            self.starved = underruns.saturating_sub(self.window_count) > Self::ALLOWED;
+            self.window_start_s = now_s;
+            self.window_count = underruns;
+        }
+        self.starved || rtf.is_some_and(|r| r < Self::SLOWEST_RTF)
     }
 }
 
@@ -124,6 +168,36 @@ mod tests {
         assert!(b.samples.is_empty());
         assert_eq!(b.sample(48_000), 0.0);
     }
+    #[test]
+    fn running_dry_is_counted_once_per_gap() {
+        let mut b = playing();
+        b.push(&[1000; TARGET]);
+        while b.sample(48_000) != 0.0 {}
+        assert_eq!(b.underruns, 1);
+        // Rebuffering is silence by design, not another underrun.
+        for _ in 0..100 {
+            b.sample(48_000);
+        }
+        assert_eq!(b.underruns, 1);
+    }
+
+    #[test]
+    fn starved_says_so_for_a_slow_pc_and_not_for_a_hiccup() {
+        let mut s = Starved::default();
+        assert!(!s.observe(0.0, 0, Some(1.0), true));
+        // One hiccup in a window: fine.
+        assert!(!s.observe(5.0, 1, Some(1.0), true));
+        // Breaking up: four gaps in the next five seconds.
+        assert!(!s.observe(7.0, 3, Some(1.0), true), "judged only at the window's end");
+        assert!(s.observe(10.0, 5, Some(1.0), true));
+        assert!(s.observe(12.0, 5, Some(1.0), true), "held until the next window");
+        assert!(!s.observe(15.0, 5, Some(1.0), true), "a clean window clears it");
+        // A clock that cannot keep real time says so at once.
+        assert!(s.observe(16.0, 5, Some(0.8), true));
+        // Muted or not at Real time: nothing to say.
+        assert!(!s.observe(17.0, 50, Some(0.5), false));
+    }
+
     #[test]
     fn bursts_are_bounded_and_keep_recent_pcm() {
         let mut b = playing();

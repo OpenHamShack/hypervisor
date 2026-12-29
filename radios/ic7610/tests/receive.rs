@@ -10,6 +10,7 @@ use ic7610::{
 };
 use rza1::ssif::SsifPeer;
 
+#[derive(Clone)]
 struct Memory {
     ram: Vec<u8>,
     cs2: Vec<u8>,
@@ -782,29 +783,143 @@ fn usable_source_edges_floor_only_missing_bins_without_hold_or_wrapping() {
     assert_eq!(link.bad, 1);
 }
 
+/// With SUB running, a sweep waits at the RF FPGA for Main to ask for it
+/// over RSPI3 (rf_scope.rs): nothing is written to Main's RAM or CS2, the
+/// newest sweep replaces one Main has not taken, and each is given once.
 #[test]
-fn executing_main_alone_owns_cs2_and_acquisition_backpressure_preserves_rows() {
+fn with_sub_running_a_sweep_waits_at_the_rf_fpga_for_main_to_ask() {
+    use rza1::spi::SpiTarget;
     let mut m = Memory::new();
     m.tune(0, 14_074_000, 0x10);
     scope_axis(&mut m, 0, 14_074_000, 5000, false);
     m.cs2.fill(0xa5); // Includes Main's paint, metadata, ready and UI config.
+    let ram = m.ram.clone();
     let mut board = Board::new(&[], 0, &[]);
     board.use_shared_cs2();
     let feed = |board: &mut Board, m: &mut Memory, offset| {
         board.rf_feed(&Ctx { now_ns: 0 }, &tone(offset, 8000.0, 4800), m);
     };
+    // Main's request: 90, a dummy for the header, the row.
+    let ask = |board: &mut Board| {
+        let port = &mut board.parts.rf_scope;
+        port.set_receiver(0);
+        port.select(0, 0);
+        port.transfer(0, ic7610::rf_scope::REQUEST);
+        let header = port.transfer(0, 0);
+        let row: Vec<u8> = (0..BINS).map(|_| port.transfer(0, 0)).collect();
+        port.deselect(0);
+        (header, row)
+    };
+    let peak = |row: &[u8]| row.iter().enumerate().max_by_key(|&(_, v)| v).unwrap().0;
+    assert_eq!(ask(&mut board).0, ic7610::rf_scope::NOTHING_NEW, "no sweep yet");
     feed(&mut board, &mut m, 750.0);
-    assert!(m.cs2.iter().all(|&v| v == 0xa5), "RF acquisition cannot race Main's CS2 producer");
-    let bank = 0x866d74 + 0xde;
-    let first = m.ram[bank..bank+BINS].to_vec();
-    assert_eq!(m.ram[0x867103], 1, "completed row must be published last");
-    feed(&mut board, &mut m, 2250.0);
-    assert_eq!(&m.ram[bank..bank+BINS], first.as_slice(), "Main has not consumed this row");
-    m.ram[0x867103] = 0; // Native 0x2007d560 takes the completed RF input.
-    board.rf_tick(&Ctx { now_ns: 1 }, &mut m, true);
-    assert_ne!(&m.ram[bank..bank+BINS], first.as_slice());
-    assert_eq!(m.ram[0x867103], 1);
-    assert!(m.cs2.iter().all(|&v| v == 0xa5));
+    assert!(m.cs2.iter().all(|&v| v == 0xa5), "Main alone exports CS2");
+    assert!(m.ram == ram, "nothing is written to Main's RAM");
+    let (header, first) = ask(&mut board);
+    assert_eq!(header & 0xf, 1, "a new sweep");
+    assert_eq!(ask(&mut board).0, ic7610::rf_scope::NOTHING_NEW, "given once");
+    // Several sweeps of another carrier before Main asks: it gets the
+    // newest, under the next tag.
+    for _ in 0..3 { feed(&mut board, &mut m, 2250.0); }
+    let (header, newest) = ask(&mut board);
+    assert_eq!(header & 0xf, 2);
+    assert!(peak(&newest) > peak(&first) + 100, "the newer carrier: bins {} then {}", peak(&first), peak(&newest));
+}
+
+#[test]
+fn with_sub_running_a_sweep_covers_the_window_main_wrote_to_the_rf_fpga() {
+    use rza1::spi::SpiTarget;
+    let mut m = Memory::new();
+    m.tune(0, 14_074_000, 0x10); // USB
+    scope_axis(&mut m, 0, 14_074_000, 5000, false);
+    let mut board = Board::new(&[], 0, &[]);
+    board.use_shared_cs2();
+    // Main's range write: an offset byte, then control bytes from there on.
+    let window = |board: &mut Board, offset: i32, half_50hz: u16| {
+        let port = &mut board.parts.rf_scope;
+        port.set_receiver(0);
+        port.select(0, 0);
+        let o = offset.to_be_bytes();
+        let h = half_50hz.to_be_bytes();
+        for b in [1, o[1], o[2], o[3], h[0], h[1]] {
+            port.transfer(0, b);
+        }
+        port.deselect(0);
+    };
+    let peak_after_sweeps = |board: &mut Board, m: &mut Memory| {
+        // A carrier 1500 Hz above the dial: where USB's passband centres.
+        for _ in 0..4 {
+            board.rf_feed(&Ctx { now_ns: 0 }, &tone(1500.0, 8000.0, 4800), m);
+        }
+        let port = &mut board.parts.rf_scope;
+        port.set_receiver(0);
+        port.select(0, 0);
+        port.transfer(0, ic7610::rf_scope::REQUEST);
+        assert_ne!(port.transfer(0, 0), ic7610::rf_scope::NOTHING_NEW);
+        let row: Vec<u8> = (0..BINS).map(|_| port.transfer(0, 0)).collect();
+        port.deselect(0);
+        row.iter().enumerate().max_by_key(|&(_, v)| v).unwrap().0 as i64
+    };
+    // What Main writes for USB: +1500 Hz, +/-5 kHz. The carrier is then at
+    // the middle of the sweep, which Main shifts to the dial itself.
+    window(&mut board, 1500, 100);
+    let centred = peak_after_sweeps(&mut board, &mut m);
+    assert!((centred - BINS as i64 / 2).abs() <= 3, "bin {centred}");
+    // The same window on the dial: the carrier 1500 Hz in 10 kHz right of it.
+    window(&mut board, 0, 100);
+    let moved = peak_after_sweeps(&mut board, &mut m) - centred;
+    let want = BINS as i64 * 1500 / 10_000;
+    assert!((moved - want).abs() <= 3, "moved {moved} bins, want {want}");
+    // Half the width (+/-2.5 kHz): the same 1500 Hz is twice as many bins.
+    window(&mut board, 0, 50);
+    let narrow = peak_after_sweeps(&mut board, &mut m) - BINS as i64 / 2;
+    assert!((narrow - 2 * want).abs() <= 4, "{narrow} bins, want {}", 2 * want);
+}
+
+/// The RF FPGA's row keeps the whole byte, two counts a dB from -140 dBm:
+/// a carrier at -20 dBm (a broadcast station near the receiver) is 240,
+/// above Main's 0..200, where REF -10 dB (Main subtracts 40) brings it
+/// back whole. Capped at 200 it would be a flat top at any REF.
+#[test]
+fn with_sub_running_a_strong_carrier_is_not_cut_off_before_mains_reference() {
+    use rza1::spi::SpiTarget;
+    let mut m = Memory::new();
+    m.tune(0, 810_000, 0x80); // AM
+    let mut board = Board::new(&[], 0, &[]);
+    board.use_shared_cs2();
+    board.rf_dial(Some((810_000, parts::iq::Mode::Am)));
+    board.rf_sweeps(false);
+    // Main's window: on the dial, +/-25 kHz.
+    let port = &mut board.parts.rf_scope;
+    port.set_receiver(0);
+    port.select(0, 0);
+    for b in [1, 0, 0, 0, 0x01, 0xf4] {
+        port.transfer(0, b);
+    }
+    port.deselect(0);
+    let ctx = Ctx { now_ns: 0 };
+    board.rf_feed(&ctx, &tone(0.0, 8000.0, 4800), &mut m);
+    // 100 kHz of waterfall round the dial, 100 Hz bins: -115 dBm of noise
+    // and the carrier at -20 dBm.
+    let mut bins = vec![-1150i16; 1000];
+    bins[500] = -200;
+    let mut p = 760_000f64.to_le_bytes().to_vec();
+    p.extend(100f64.to_le_bytes());
+    p.extend((bins.len() as u32).to_le_bytes());
+    for b in &bins {
+        p.extend(b.to_le_bytes());
+    }
+    board.rf_feed(&ctx, &frame(b'S', &p), &mut m);
+    let port = &mut board.parts.rf_scope;
+    port.set_receiver(0);
+    port.select(0, 0);
+    port.transfer(0, ic7610::rf_scope::REQUEST);
+    assert_ne!(port.transfer(0, 0), ic7610::rf_scope::NOTHING_NEW);
+    let row: Vec<u8> = (0..BINS).map(|_| port.transfer(0, 0)).collect();
+    port.deselect(0);
+    let top = *row.iter().max().unwrap();
+    assert!((238..=242).contains(&top), "carrier at {top}");
+    assert!((48..=52).contains(&row[50]), "noise at {}", row[50]);
 }
 
 #[test]
@@ -827,23 +942,6 @@ fn native_rf_ssb_offsets_are_not_applied_to_the_display_axis_twice() {
     fn icom_tuning(m: &mut Memory,rx: usize) -> parts::iq::Tuning {
         ic7610::settings::tuning(m,rx,5000).unwrap()
     }
-}
-
-#[test]
-fn native_scope_reference_moves_trace_and_waterfall_together_by_ten_db() {
-    let mut peaks = Vec::new();
-    for reference in [300u16, 400u16] {
-        let mut m = Memory::new();
-        m.tune(0, 14_074_000, 0x10);
-        scope_axis(&mut m, 0, 14_074_000, 5000, false);
-        m.write(0x2086_6d74 + 0xdc, &reference.to_le_bytes()).unwrap();
-        let mut board = Board::new(&[], 0, &[]);
-        board.use_shared_cs2();
-        board.rf_feed(&Ctx { now_ns: 0 }, &tone(1500.0, 800.0, 4800), &mut m);
-        assert_eq!(m.ram[0x867103], 1);
-        peaks.push(*m.ram[0x866d74+0xde..0x866d74+0xde+BINS].iter().max().unwrap());
-    }
-    assert_eq!(peaks[1] - peaks[0], 20, "reference bypassed native RF normalization");
 }
 
 #[test]
@@ -980,4 +1078,83 @@ fn usb_cursor_and_backpressure_do_not_drain_speaker_or_ssif_and_changes_drop_pen
     assert_eq!(usb.pop(&mut out), 8);
     assert!(out[..8].iter().all(|&v| v == 0));
     assert_eq!(a.tx_words, 0);
+}
+
+/// A release that keeps other variables where 1.45 keeps its VFOs (1.03,
+/// 1.30): with the dial from CI-V the receiver tunes to it, MAIN's meter
+/// and speaker follow the carrier, and nothing is written to Main's RAM,
+/// whose scope record there would be some other variable. Once a VFO record
+/// matches the dial, 1.45's own state is used again.
+#[test]
+fn another_releases_ram_is_left_alone_and_the_dial_tunes() {
+    let mut mem = Memory::new();
+    // Not a VFO: what 1.30 happens to hold there.
+    mem.tune(0, 0x1234_5678, 0x70);
+    let before = mem.ram.clone();
+    let mut link = Link::new();
+    let mut audio = Audio::new();
+    let pcm = sink();
+    audio.set_speaker(pcm);
+    link.set_dial(Some((14_074_000, parts::iq::Mode::Usb)));
+    link.connect();
+    for fragment in tone(1500.0, 8000.0, 4800).chunks(7) {
+        link.feed(400_000_000, fragment, &mut mem, &mut audio);
+    }
+    link.tick(500_000_000, &mut mem, &mut audio, true);
+    let t = link.diagnostic().tuning;
+    assert_eq!(t[0].map(|t| (t.hz, t.mode)), Some((14_074_000, parts::iq::Mode::Usb)));
+    assert!(t[1].is_none(), "SUB is not followed without 1.45's layout");
+    assert!(link.levels()[0] > 300, "meter {}", link.levels()[0]);
+    let mut out = vec![0; pcm.len()];
+    pcm.pop(&mut out);
+    assert!((frequency(&out) - 1500.0).abs() < 20.0, "a 1500 Hz tone in USB");
+    assert!(mem.ram == before, "Main's RAM untouched");
+
+    // 1.45: the VFO record agrees with the dial, and its own SUB counts.
+    mem.tune(0, 14_074_000, 0x10);
+    mem.tune(1, 7_074_000, 0);
+    link.tick(600_000_000, &mut mem, &mut audio, true);
+    let t = link.diagnostic().tuning;
+    assert_eq!(t[1].map(|t| t.hz), Some(7_074_000));
+}
+
+/// With the receiver's own waterfall in use (a KiwiSDR's), the I/Q no
+/// longer draws the scope; the waterfall's rows do, at their dBm: band
+/// noise at -115 dBm low on the trace, a -60 dBm carrier well up it and
+/// short of the top.
+#[test]
+fn a_receivers_waterfall_draws_the_scope_alone() {
+    let mut mem = Memory::new();
+    mem.tune(0, 14_074_000, 0x10);
+    let mut link = Link::new();
+    let mut audio = Audio::new();
+    link.set_dial(Some((14_074_000, parts::iq::Mode::Usb)));
+    link.set_sweeps(false);
+    link.connect();
+    link.feed(400_000_000, &tone(1500.0, 8000.0, 4800), &mut mem, &mut audio);
+    link.tick(450_000_000, &mut mem, &mut audio, true);
+    assert_eq!(link.diagnostic().rows, 0, "the I/Q drew the scope");
+    assert!(link.levels()[0] > 0, "but the meter still follows it");
+
+    // 100 kHz of waterfall around the dial, 100 Hz bins.
+    let mut bins = vec![-1150i16; 1000];
+    bins[500] = -600;
+    let mut p = 14_024_000f64.to_le_bytes().to_vec();
+    p.extend(100f64.to_le_bytes());
+    p.extend((bins.len() as u32).to_le_bytes());
+    for b in &bins {
+        p.extend(b.to_le_bytes());
+    }
+    link.feed(500_000_000, &frame(b'S', &p), &mut mem, &mut audio);
+    link.tick(550_000_000, &mut mem, &mut audio, true);
+    assert!(link.diagnostic().rows > 0, "the waterfall row was not drawn");
+    let row = &mem.cs2[0xba..0x36b];
+    // The first of the bins at the top: a 100 Hz waterfall bin spans
+    // several of the scope's.
+    let top = *row.iter().max().unwrap();
+    let peak = (row.iter().position(|&v| v == top).unwrap(), &top);
+    assert!((peak.0 as i32 - BINS as i32 / 2).abs() <= 3, "carrier in bin {}", peak.0);
+    let floor = row[50];
+    assert!(floor < 60, "noise at {floor} of 200");
+    assert!(*peak.1 > floor + 80 && *peak.1 < 200, "carrier at {} of 200", peak.1);
 }

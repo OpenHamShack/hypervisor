@@ -164,6 +164,16 @@ impl Eeproms {
         f(run_n as u8, run_b);
     }
 
+    /// The four halves in device order, raw (the form `eeproms` loads),
+    /// into `out` (`4 * HALF` bytes). For a host that keeps the EEPROM in a
+    /// file of its own rather than on the card.
+    pub fn raw(&self, out: &mut [u8]) {
+        let halves = [&self.bus.a.a, &self.bus.a.b, &self.bus.b.a, &self.bus.b.b];
+        for (dst, half) in out.chunks_mut(HALF).zip(halves) {
+            dst.copy_from_slice(half.contents());
+        }
+    }
+
     /// Whether the guest wrote anything since the last call; the save form
     /// is brought up to date when it did.
     pub fn take_dirty(&mut self) -> bool {
@@ -252,6 +262,25 @@ mod tests {
         assert_eq!(locate(0x3fcc0), (0x53, 0xfe40));
         assert_eq!(locate(0x3fb40), (0x53, 0xfd80));
         assert_eq!(locate(0x00040), (0x52, 0x0000));
+    }
+
+    /// What a host keeps between runs reads back as the halves the guest
+    /// left, guest writes included, in the form `eeproms` loads.
+    #[test]
+    fn the_raw_halves_round_trip_with_what_the_guest_wrote() {
+        let mut image = vec![0xffu8; 4 * HALF];
+        image[2 * HALF + 9] = 0x11;
+        let mut e = eeproms(&image);
+        assert!(e.start(0, 0x53, false));
+        assert!(e.write(0x01) && e.write(0x02) && e.write(0x77));
+        e.stop(0);
+        let mut out = vec![0u8; 4 * HALF];
+        e.raw(&mut out);
+        image[3 * HALF + 0x0102] = 0x77;
+        assert_eq!(out, image);
+        let mut again = vec![0u8; 4 * HALF];
+        eeproms(&out).raw(&mut again);
+        assert_eq!(again, image);
     }
 
     #[test]

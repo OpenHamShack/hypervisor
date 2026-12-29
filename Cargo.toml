@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/nios2", "crates/armhost", "crates/armv7a", "crates/armv6m", "crates/snapshot-derive", "crates/tx-guard", "crates/sharc", "crates/c55x", "crates/c674x", "crates/gps", "crates/speaker-wire", "crates/rsba1", "crates/hv-core", "crates/rza1", "crates/parts", "crates/radio3d", "crates/input", "crates/gfx3d", "crates/cardstore", "crates/fatfs", "crates/zboot-slots", "crates/deskabi", "crates/gdbstub", "crates/armdis", "crates/akp03e", "radios/ic7300", "radios/ic705", "radios/ic9700", "radios/ic7610", "host/bcm2710", "host/bcm2711", "host/fb", "host/bcm2710-gfx", "host/bcm2711-gfx", "host/qpu", "host/qpu42", "host/usb", "host/usbgadget", "host/xhci", "host/net", "host/genet", "hv", "host/cyw43", "crates/rl78", "crates/radiodiff", "apps/emulator"]
+members = ["crates/nios2", "crates/armhost", "crates/armv7a", "crates/armv6m", "crates/snapshot-derive", "crates/tx-guard", "crates/sharc", "crates/c55x", "crates/c674x", "crates/gps", "crates/speaker-wire", "crates/rsba1", "crates/hv-core", "crates/rza1", "crates/parts", "crates/radio3d", "crates/input", "crates/gfx3d", "crates/cardstore", "crates/fatfs", "crates/zboot-slots", "crates/deskabi", "crates/gdbstub", "crates/armdis", "crates/akp03e", "radios/ic7300", "radios/ic705", "radios/ic9700", "radios/ic7610", "host/bcm2710", "host/bcm2711", "host/fb", "host/bcm2710-gfx", "host/bcm2711-gfx", "host/qpu", "host/qpu42", "host/usb", "host/usbgadget", "host/xhci", "host/net", "host/genet", "hv", "host/cyw43", "crates/rl78", "crates/radiodiff", "crates/rx", "crates/icomfw", "crates/sdrsrc", "apps/emulator"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.0"
+version = "0.3.0"
 license = "MIT"
 
 [profile.release]

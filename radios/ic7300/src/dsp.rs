@@ -220,6 +220,25 @@ impl Dsp {
         d
     }
 
+    /// Identify as another release's DSP Program, DSP Data and FPGA, each
+    /// as the update header names it ("3.09"): the tag's three version
+    /// digits change, its other digits stay. A field without three digits
+    /// keeps that tag. Identity only: nothing else depends on it.
+    pub fn set_versions(&mut self, program: &str, data: &str, fpga: &str) {
+        for (tag, s) in [(&mut self.cfg.dsp_program, program), (&mut self.cfg.dsp_data, data), (&mut self.cfg.fpga, fpga)] {
+            let (mut d, mut n) = ([0u8; 3], 0);
+            for c in s.bytes().filter(u8::is_ascii_digit) {
+                if n < 3 {
+                    d[n] = c;
+                }
+                n += 1;
+            }
+            if n == 3 {
+                tag[..3].copy_from_slice(&d);
+            }
+        }
+    }
+
     /// The DSP's own initialisation (0x118131f8): each P[] slot holds its
     /// bare opcode, except 0x20/0x21 = all ones, 0x22 = 0x22FFFFFF, 0x40 =
     /// 0x40005555; slots at their class words; normal TX rotation.
@@ -627,6 +646,22 @@ mod tests {
         c.read(&mut d);
         c.read(&mut d);
         assert_eq!(c.read(&mut d), 0xF033_3039); // "309" -> 3.09
+    }
+
+    /// A release's header fields set each tag's version digits and leave
+    /// the rest of the tag; a field without three digits leaves its tag.
+    #[test]
+    fn a_release_names_each_tags_version() {
+        let mut d = Dsp::new(Config::default());
+        d.set_versions("3.09", "2.0", "3.13");
+        assert_eq!(&d.cfg.dsp_program, b"30901070");
+        assert_eq!(&d.cfg.dsp_data, b"20001000");
+        assert_eq!(&d.cfg.fpga, b"31301130");
+        let mut c = Cpu { t: 0 };
+        c.send(&mut d, 0xE000_0002);
+        c.read(&mut d);
+        c.read(&mut d);
+        assert_eq!(c.read(&mut d), 0xF033_3133, "the FPGA record reads 3.13");
     }
 
     #[test]

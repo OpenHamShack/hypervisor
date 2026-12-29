@@ -117,3 +117,27 @@ fn a_firmware_chosen_address_routes_the_frame_but_framing_still_holds() {
     stream.feed_addressed(&read[3..], 0x98, 0x42, 64, |f| output.extend_from_slice(f));
     assert_eq!(output, read);
 }
+
+#[test]
+fn any_address_passes_every_destination_the_firmware_could_hold_and_framing_still_holds() {
+    let mut stream = tx_guard::CivStream::new();
+    let mut output = Vec::new();
+    for address in [0x01, 0x42, 0x98, 0xdf] {
+        let frame = [0xfe, 0xfe, address, 0xe0, 0x03, 0xfd];
+        stream.feed_any_address(&frame[..2], 0x98, 64, |f| output.extend_from_slice(f));
+        stream.feed_any_address(&frame[2..], 0x98, 64, |f| output.extend_from_slice(f));
+        assert_eq!(output, frame, "address {address:x}");
+        output.clear();
+    }
+    // Broadcast, a controller id as destination, a reserved byte in the
+    // body and a frame too short to carry a command are still dropped.
+    for frame in [&[0xfe, 0xfe, 0x00, 0xe0, 0x03, 0xfd][..], &[0xfe, 0xfe, 0xe0, 0xe0, 0x03, 0xfd],
+                  &[0xfe, 0xfe, 0x98, 0xe0, 0xfe, 0x03, 0xfd], &[0xfe, 0xfe, 0x98, 0xfd]] {
+        stream.feed_any_address(frame, 0x98, 64, |f| output.extend_from_slice(f));
+        assert!(output.is_empty(), "{frame:x?}");
+    }
+    // Backpressure keeps the closing byte until the whole frame fits.
+    let frame = [0xfe, 0xfe, 0x42, 0xe0, 0x03, 0xfd];
+    assert_eq!(stream.feed_any_address(&frame, 0x98, 5, |f| output.extend_from_slice(f)), 5);
+    assert!(output.is_empty());
+}

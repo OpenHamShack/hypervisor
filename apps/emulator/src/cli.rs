@@ -22,9 +22,69 @@ pub struct Options {
     /// a fast one. 45 s by default: at 15 the 705 on the Fastest clock
     /// still shows a black LCD; by 45 it is on its main screen.
     pub after_s: f64,
+    /// Front-panel keys to press, by name, each at a guest time and held
+    /// for a guest time. A fresh radio waiting in standby needs none: the
+    /// app holds POWER for it (worker::SwitchOn) unless the script presses
+    /// POWER itself, which turns that off for the run (App::start).
+    pub presses: Vec<Press>,
+    /// Write the whole window as a PNG (the radio's body and all, as
+    /// drawn), then close: the picture a person would see, which the LCD
+    /// snapshot alone cannot show.
+    pub window_snapshot: Option<PathBuf>,
+    /// This run's view, over the saved one (not saved).
+    pub view: Option<crate::settings::View>,
+    /// This run's model file, over the saved one (not saved).
+    pub model: Option<PathBuf>,
+    /// Draw the radio's body on the CPU even with OpenGL there: the
+    /// Direct3D fallback's path, provable on any machine.
+    pub software_panel: bool,
+    /// Windows: start on the Direct3D 12 fallback rather than OpenGL, as a
+    /// machine without OpenGL 2 does (src/main.rs) - to prove that path on
+    /// a machine that has OpenGL, or to step round a broken driver.
+    /// Ignored elsewhere, where there is no Direct3D.
+    pub direct3d: bool,
 }
 
-pub const USAGE: &str = "usage: ohs-emulator [--start] [--lcd-snapshot FILE.png [--after GUEST_SECONDS]]";
+pub const USAGE: &str = "usage: ohs-emulator [--start] [--lcd-snapshot FILE.png | --window-snapshot FILE.png] \
+     [--after GUEST_SECONDS] [--press KEY@GUEST_SECONDS[+HOLD_SECONDS]]... [--view radio|screen] \
+     [--model FILE.ihvm] [--software-panel] [--direct3d]";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Press {
+    pub key: String,
+    pub at_s: f64,
+    /// Icom's POWER wants about a second held before it acts (hv's release
+    /// matrix presses it for 1000 ms), so that is the default.
+    pub hold_s: f64,
+}
+
+impl Press {
+    fn parse(v: &str) -> Option<Press> {
+        let seconds = |t: &str| t.parse().ok().filter(|t: &f64| t.is_finite() && *t >= 0.0);
+        let (key, when) = v.split_once('@')?;
+        let (at, hold) = when.split_once('+').unwrap_or((when, "1"));
+        (!key.is_empty()).then_some(Press { key: key.into(), at_s: seconds(at)?, hold_s: seconds(hold)? })
+    }
+}
+
+/// Keys a script may never press: anything that transmits or starts a
+/// tuner cycle (which transmits). Matched on the radio's own key names, and
+/// the table's `transmit` key besides, so a renamed key is still caught.
+const NEVER_PRESSED: [&str; 4] = ["TRANSMIT", "PTT", "TUNE", "TX"];
+
+/// The key id for `--press`'s `name` in `tables`, or why not.
+pub fn press_key(tables: &parts::fpctl::Tables, name: &str) -> Result<usize, String> {
+    let id = tables
+        .keys
+        .iter()
+        .position(|k| k.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("--press: {} has no key {name:?}", tables.radio))?;
+    let upper = name.to_ascii_uppercase();
+    if tables.transmit == Some(id as u8) || NEVER_PRESSED.iter().any(|w| upper.contains(w)) {
+        return Err(format!("--press: {name} transmits; a script never presses it"));
+    }
+    Ok(id)
+}
 
 impl Options {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
@@ -36,6 +96,20 @@ impl Options {
                 Some("--lcd-snapshot") => {
                     o.lcd_snapshot = Some(args.next().ok_or("--lcd-snapshot needs a file")?.into());
                 }
+                Some("--window-snapshot") => {
+                    o.window_snapshot = Some(args.next().ok_or("--window-snapshot needs a file")?.into());
+                }
+                Some("--view") => {
+                    let v = args.next().ok_or("--view needs radio or screen")?;
+                    o.view = Some(match v.to_str() {
+                        Some("radio") => crate::settings::View::Radio,
+                        Some("screen") => crate::settings::View::Screen,
+                        _ => return Err(format!("--view: radio or screen, not {v:?}")),
+                    });
+                }
+                Some("--model") => o.model = Some(args.next().ok_or("--model needs a file")?.into()),
+                Some("--software-panel") => o.software_panel = true,
+                Some("--direct3d") => o.direct3d = true,
                 Some("--after") => {
                     let v = args.next().ok_or("--after needs a number of seconds")?;
                     o.after_s = v
@@ -44,6 +118,11 @@ impl Options {
                         .filter(|s: &f64| s.is_finite() && *s >= 0.0)
                         .ok_or_else(|| format!("--after: not a number of seconds: {v:?}"))?;
                 }
+                Some("--press") => {
+                    let v = args.next().ok_or("--press needs KEY@GUEST_SECONDS")?;
+                    let press = v.to_str().and_then(Press::parse);
+                    o.presses.push(press.ok_or_else(|| format!("--press: not KEY@GUEST_SECONDS[+HOLD]: {v:?}"))?);
+                }
                 // macOS passes -psn_... to an app opened from Finder on
                 // older systems; it is not ours to reject.
                 Some(s) if s.starts_with("-psn_") => {}
@@ -51,8 +130,11 @@ impl Options {
             }
         }
         // A snapshot of a radio that never starts would wait forever.
-        if o.lcd_snapshot.is_some() {
+        if o.lcd_snapshot.is_some() || o.window_snapshot.is_some() {
             o.start = true;
+        }
+        if o.lcd_snapshot.is_some() && o.window_snapshot.is_some() {
+            return Err(format!("one snapshot at a time\n{USAGE}"));
         }
         Ok(o)
     }
@@ -91,6 +173,42 @@ mod tests {
         assert!(o.start);
         assert_eq!(o.lcd_snapshot, Some(PathBuf::from("x.png")));
         assert_eq!(o.after_s, 7.5);
+    }
+
+    #[test]
+    fn presses_name_a_key_and_a_guest_time_and_never_transmit() {
+        let o = parse(&["--press", "POWER@3.5", "--press", "menu@10+0.2"]).unwrap();
+        let press = |key: &str, at_s, hold_s| Press { key: key.into(), at_s, hold_s };
+        assert_eq!(o.presses, [press("POWER", 3.5, 1.0), press("menu", 10.0, 0.2)]);
+        assert!(parse(&["--press", "POWER@1+x"]).is_err());
+        assert!(parse(&["--press", "POWER"]).is_err());
+        assert!(parse(&["--press", "@3"]).is_err());
+        for model in crate::radio::Model::ALL {
+            let t = model.tables();
+            assert!(press_key(t, "power").is_ok(), "{}", model.label());
+            assert!(press_key(t, "NO_SUCH_KEY").unwrap_err().contains("no key"));
+            for (id, name) in t.keys.iter().enumerate() {
+                let refused = press_key(t, name).is_err();
+                if t.transmit == Some(id as u8) || name.contains("PTT") || name.contains("TRANSMIT") || name.contains("TUNE") {
+                    assert!(refused, "{} {name} must be refused", model.label());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_snapshot_view_and_model_are_for_this_run() {
+        let o = parse(&["--window-snapshot", "w.png", "--view", "screen", "--model", "a b.ihvm", "--software-panel"]).unwrap();
+        assert!(o.start, "a snapshot implies start");
+        assert_eq!(o.window_snapshot, Some(PathBuf::from("w.png")));
+        assert_eq!(o.view, Some(crate::settings::View::Screen));
+        assert_eq!(o.model, Some(PathBuf::from("a b.ihvm")));
+        assert!(o.software_panel);
+        assert!(parse(&["--direct3d"]).unwrap().direct3d);
+        assert_eq!(parse(&["--view", "radio"]).unwrap().view, Some(crate::settings::View::Radio));
+        assert!(parse(&["--view", "3d"]).is_err());
+        assert!(parse(&["--model"]).is_err());
+        assert!(parse(&["--lcd-snapshot", "a.png", "--window-snapshot", "b.png"]).is_err());
     }
 
     #[test]

@@ -11,18 +11,55 @@ license.workspace = true
 name = "ohs-emulator"
 path = "src/main.rs"
 
+[features]
+default = ["bundled-models"]
+# The unbranded radio bodies compiled in (apps/emulator/assets/<radio>-
+# plain.ihvm, no maker's marks, MIT): the last place a model is looked
+# for, after a user's own file (src/panel/source.rs), so the window shows
+# a radio out of the box. On by default; about 24 MB of models for all
+# four, compiled in deflated (build.rs) as about 5.6 MB. Without them a
+# radio with no model file shows the bare screen.
+bundled-ic705 = []
+bundled-ic7300 = []
+bundled-ic9700 = []
+bundled-ic7610 = []
+bundled-models = ["bundled-ic705", "bundled-ic7300", "bundled-ic9700", "bundled-ic7610"]
+
 [dependencies]
 armhost = { path = "../../crates/armhost" }
-ic705 = { path = "../../radios/ic705", features = ["pchost"] }
-ic7300 = { path = "../../radios/ic7300", features = ["pchost"] }
-ic9700 = { path = "../../radios/ic9700", features = ["pchost"] }
-ic7610 = { path = "../../radios/ic7610", features = ["pchost"] }
+# Each radio's `model3d` stays off (it is off by default; default-features =
+# false keeps it so): that 3D model is the maker's panel, photographed, and
+# stays out of this binary. The window loads
+# a model file at run time instead (src/panel/source.rs); the control
+# tables it needs (model::CONTROLS, SCREEN) carry nothing of Icom's.
+ic705 = { path = "../../radios/ic705", default-features = false, features = ["pchost"] }
+ic7300 = { path = "../../radios/ic7300", default-features = false, features = ["pchost"] }
+# `ethernet`: the 9700's Ethernet controller carries frames, so its own
+# network server can be reached (src/interfaces/udp.rs).
+ic9700 = { path = "../../radios/ic9700", default-features = false, features = ["pchost", "ethernet"] }
+ic7610 = { path = "../../radios/ic7610", default-features = false, features = ["pchost", "ethernet"] }
+# The udpframe rings between the worker and the LAN relay.
+hv-core = { path = "../../crates/hv-core" }
+# The Pi's 3D radio, less its GPU: the IHVMDL01 reader (radio3d), the
+# model turned into draws and textures and the face-on camera (gfx3d), and
+# the picking and pointer gestures that turn a mouse into fpctl lines
+# (input). The window draws them with its own GPU (src/panel/gl.rs) or,
+# where there is no OpenGL, on the CPU (src/panel/soft.rs).
+radio3d = { path = "../../crates/radio3d" }
+gfx3d = { path = "../../crates/gfx3d" }
+input = { path = "../../crates/input" }
 # The front-panel control tables' types, shared by all three radios.
 parts = { path = "../../crates/parts" }
+sdrsrc = { path = "../../crates/sdrsrc" }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 serde_json = "1.0"
 # --lcd-snapshot (src/cli.rs); already in the workspace lock, pure Rust.
 png = "0.18"
+# Icom ships each update as a .zip holding one deflated .dat
+# (src/zip.rs). Already in the lock through png; pure Rust.
+miniz_oxide = "0.8"
+# Decodes the .dat into the radio's images (src/firmware.rs).
+icomfw = { path = "../../crates/icomfw" }
 
 # Same version as desktop/audio-output, available on all three PC platforms.
 cpal = { version = "=0.15.3", default-features = false }
@@ -34,11 +71,24 @@ cpal = { version = "=0.15.3", default-features = false }
 # D3D12 has WARP, Windows' own software rasteriser, on every Windows 10/11
 # install, so nothing extra ships. DX12 only: no Vulkan/GLES backends in
 # the exe, and the other platforms do not build wgpu at all.
+# The virtual serial port's pseudo-terminal (src/interfaces/serial.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
+# The virtual serial port's COM line settings (src/interfaces/serial.rs);
+# already in the lock through the windowing crates.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Devices_Communication"] }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wgpu"] }
 wgpu = { version = "27", default-features = false, features = ["dx12", "wgsl"] }
+
+# build.rs deflates the bundled bodies; the same crate inflates them.
+[build-dependencies]
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 # The SoC's CPG and VDC5 register offsets, for driving each radio's Board
 # the way its firmware would in the LCD tests (src/radio.rs).
 rza1 = { path = "../../crates/rza1" }
+# Made-up update files for the import tests (src/firmware.rs).
+icomfw = { path = "../../crates/icomfw", features = ["synthetic"] }

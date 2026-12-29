@@ -179,8 +179,37 @@ impl CivStream {
         data: &[u8],
         radio: u8,
         address: u8,
+        room: usize,
+        send: impl FnMut(&[u8]),
+    ) -> usize {
+        self.feed_with(data, room, send, |frame| civ_addressed(frame, radio, address))
+    }
+
+    /// Every well-formed frame to any valid destination, for a radio whose
+    /// own firmware filters by its CI-V address. The IC-7610 model used to
+    /// read that address out of Main's RAM, from where 1.45 keeps it; in
+    /// other releases the same location holds something else, so 1.30
+    /// answered nothing at all. The firmware ignores a frame for another
+    /// address exactly as the radio does, so nothing is lost by not
+    /// knowing it here.
+    pub fn feed_any_address(
+        &mut self,
+        data: &[u8],
+        radio: u8,
+        room: usize,
+        send: impl FnMut(&[u8]),
+    ) -> usize {
+        self.feed_with(data, room, send, |frame| {
+            frame.len() > 2 && civ_addressed(frame, radio, frame[2])
+        })
+    }
+
+    fn feed_with(
+        &mut self,
+        data: &[u8],
         mut room: usize,
         mut send: impl FnMut(&[u8]),
+        accept: impl Fn(&[u8]) -> bool,
     ) -> usize {
         for (i, &b) in data.iter().enumerate() {
             if b == 0xfd && !self.overflow && room < self.len + 1 {
@@ -204,7 +233,7 @@ impl CivStream {
             if b == 0xfd {
                 if self.overflow {
                     refuse(Denial::Civ);
-                } else if civ_addressed(&self.bytes[..self.len], radio, address) {
+                } else if accept(&self.bytes[..self.len]) {
                     send(&self.bytes[..self.len]);
                     room -= self.len;
                 }

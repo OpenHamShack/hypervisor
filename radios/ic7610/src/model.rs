@@ -604,10 +604,10 @@ pub static CONTROLS: [Control; 53] = [
         node: 23,
         pivot: [0.0955, 0.032, 0.0],
         axis: [0.0, 0.0, 1.0],
-        min: [0.068799004, 0.0052990024, 0.000020712865],
-        max: [0.122200996, 0.058701, 0.03522038],
+        min: [0.068799004, 0.0052990024, 0.000008118088],
+        max: [0.122200996, 0.058701, 0.02260104],
         r_in: 0.0,
-        r_out: 0.026726244,
+        r_out: 0.026700005,
         detents_per_rev: 50,
         range_deg: 0.0,
     },
@@ -779,7 +779,10 @@ pub static UNMATCHED: [(&str, &str); 0] = [
 
 ];
 
-/// The asset itself (notes/radio-asset.md), 8344170 bytes.
+/// The asset itself (notes/radio-asset.md), 8376298 bytes.
+/// Behind the off-by-default `model3d` feature: the textures are the maker's panel,
+/// photographed and baked, so a published build (apps/emulator) leaves it off and loads
+/// a model file at run time instead. The table above needs nothing from it.
 #[cfg(feature = "model3d")]
 pub static ASSET: &[u8] = include_bytes!("../asset/ic7610.ihvm");
 #[cfg(not(feature = "model3d"))]

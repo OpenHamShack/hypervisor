@@ -13,6 +13,20 @@ verbatim in `LICENSES/icom-emu-MIT.txt` (© Jarkko Vääräniemi), as the MIT Li
 requires. The derived files were reworked for this project; any firmware data the
 original referenced is **not** included here.
 
+## Reading Icom's update files
+
+The PC emulator takes Icom's official firmware update as downloaded and
+decodes it on the user's machine (`crates/icomfw`). Its two decoding stages,
+the autokey byte transform and Okumura LZSS, are ported to Rust from
+**Dawid SQ6EMM's `icom_rza1_decode.py`**, MIT-licensed; that notice is kept
+verbatim in `crates/icomfw/src/sq6emm.rs` and `LICENSES/SQ6EMM-MIT.txt`. The
+update containers' header layout and the flash layouts the decoded domains are
+placed in follow the MIT-licensed notes and tools of **icom-emu** (the
+`ic7300-homebrew` lineage above; same `LICENSES/icom-emu-MIT.txt` notice). The
+coding of the IC-7610's first releases (1.03 to 1.06), which differs from
+SQ6EMM's, was worked out in this project from the files themselves. No Icom
+firmware, and no data taken from it, is included.
+
 ## Third-party components
 
 Third-party license texts are collected under `LICENSES/`. Each covers a component
@@ -25,6 +39,22 @@ The two bundled desktop fonts, **Manrope** and **Unbounded**, are licensed under
 the SIL Open Font License 1.1; their complete OFL texts and provenance ship beside
 the font files in `desktop/assets/fonts/` (`Manrope-OFL.txt`, `Unbounded-OFL.txt`,
 `ATTRIBUTION.txt`).
+
+## The Linux AppImage's runtime
+
+The Linux download, `ohs-emulator-<version>-x86_64.AppImage`, begins with the
+AppImage project's **type-2 runtime**, release `20251108` (commit `dd6cebed`)
+from https://github.com/AppImage/type2-runtime, put there by **appimagetool**
+`1.9.1` (https://github.com/AppImage/appimagetool, MIT, a build tool only).
+The runtime is the small program that mounts or unpacks the image and starts
+the emulator; our binary is a separate file inside the image. The runtime
+itself is MIT-licensed (© probonopd), and, per its own `LICENSE`, contains
+statically linked code from musl libc (MIT), libfuse (LGPL-2.1), squashfuse
+(BSD-2-Clause), libzstd (BSD-3-Clause, dual-licensed with GPL-2.0) and zlib
+(zlib licence); its complete source, including those libraries' build, is
+published at the URL above.
+Superseding AppImageKit, whose runtime needed libfuse2 on the user's machine,
+it is the runtime the AppImage project now ships.
 
 ## Trademarks
 

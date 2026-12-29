@@ -113,6 +113,11 @@ impl PanelState {
         let new = self.keyboard.contains(&id) || self.mouse.contains(&id);
         (old != new).then_some((id, new))
     }
+    /// Whether key `id` is down by either hand: the radio's body draws it
+    /// pushed in.
+    pub fn is_down(&self, id: usize) -> bool {
+        self.keyboard.contains(&id) || self.mouse.contains(&id)
+    }
     pub fn release_keyboard(&mut self) -> Vec<(usize, bool)> {
         self.keyboard
             .drain()

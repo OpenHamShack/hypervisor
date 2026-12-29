@@ -240,6 +240,14 @@ impl Fpga {
     }
 
     /// `version`: "3.27" or "327".
+    /// Report another version from now on (see `new`): the identity
+    /// registers only, nothing the FPGA model does depends on it.
+    pub fn set_version(&mut self, version: &str) {
+        self.version = [b'0'; 3];
+        for (d, s) in self.version.iter_mut().zip(version.bytes().filter(u8::is_ascii_digit)) {
+            *d = s;
+        }
+    }
     pub fn new(version: &str) -> Fpga {
         let mut v = [b'0'; 3];
         for (d, s) in v.iter_mut().zip(version.bytes().filter(u8::is_ascii_digit)) {
@@ -571,21 +579,28 @@ impl Fpga {
 
     /// Relative receive calibration, not measured antenna power. Noise
     /// uses the level above its own floor, independently of meter counts.
-    /// The meter's raw level (+0x744/+0x784, bits 9:0) for a relative
-    /// level in tenths of dBm, on the same scale as the scope's magnitudes
-    /// (receive.rs: half-dB units above -140 dBm). Fitted to a real
-    /// IC-9700 (real hardware, 2 Dec 2026, 145.300 FM): raw 29-78 with no
-    /// signal (scope floor 44-48), 735-737 for a strong local station
-    /// (scope peak 162-169), linear in dB between: about 50 at -117 dBm
-    /// and 11.5 counts a dB. Two points; the shape between them is
-    /// assumed. hv used 8 counts a dB from -140 dBm before.
+    /// The meter's raw level (+0x744/+0x784, bits 9:0) for a level in
+    /// tenths of dBm, chosen so E1.50 reads the IARU S-meter over CI-V
+    /// 15 02 (S9 at -73 dBm, 6 dB an S-unit, S0 at -127), as the other
+    /// three radios do: 575 counts at S9 and 960 at S9+60, 10.65 counts a
+    /// dB below S9 and 6.42 above. Those are where E1.50's own meter scale
+    /// (with the emulator's default adjustment) turns raw counts into
+    /// S-units, read off the firmware itself by the emulator's meter test
+    /// (receiver::firmware::meter_ic9700, METER_LEVELS) on 29 Dec 2026:
+    /// 0.209 CI-V steps a count to S9, 0.316 above.
+    ///
+    /// Before that this was one straight line, 50 + 11.53 counts a dB
+    /// from -117 dBm, fitted to a real IC-9700 (real hardware, 2 Dec 2026,
+    /// 145.300 FM: raw 29-78 with no signal, 735-737 for a strong local
+    /// station). That read a 1 S-unit low at S9 and saturated at S9+40;
+    /// the new law keeps its quiet end (raw 50 is -122 dBm, a quiet 2 m).
     pub fn set_level(&mut self, rx: usize, dbm10: i32) {
         // A live FM source includes the receiver's idle noise pedestal,
         // even when its digital samples are ideal silence. rf_off still
         // clears the meter completely, rather than inventing a live source.
-        let level = if crate::receiver_words::mode(self, rx & 1) == Some(5) { dbm10.max(-1170) } else { dbm10 };
-        self.meter[rx & 1] = (50 + level.saturating_add(1170).saturating_mul(1153) / 1000)
-            .clamp(0, 1023) as u16;
+        let level = if crate::receiver_words::mode(self, rx & 1) == Some(5) { dbm10.max(-1170) } else { dbm10 } as i64;
+        let raw = if level <= -730 { (level + 1270) * 575 / 540 } else { 575 + (level + 730) * 385 / 600 };
+        self.meter[rx & 1] = raw.clamp(0, 1023) as u16;
         self.noise[rx & 1].level = Some(dbm10);
         // I: relative calibration puts full scale at -30 dBm. The high
         // meter flag reports overload, not SQL or synth lock.

@@ -1,5 +1,5 @@
 //! Shared front-panel names; private profile supplies the Front CPU layout.
-//! POWER remains the documented direct P1_6 / IRQ5 input.
+//! POWER remains the documented direct P1_6 / IRQ6 input (board.rs, PWRK).
 
 use parts::fpctl::{Alias, Kind, Tables};
 
@@ -134,7 +134,7 @@ pub static TABLES: Tables = Tables {
 
 /// Main owns the Front CPU's SCI; D2 receives UI state through CS2.
 pub struct Panel<'a> {
-    pub front: &'a mut crate::frontpanel::FrontPanel,
+    pub(crate) front: &'a mut crate::companion::Sci,
     pub power: &'a mut bool,
     pub(crate) main: bool,
 }
@@ -146,11 +146,7 @@ impl parts::fpctl::Radio for Panel<'_> {
         self.main
             && (kind == Kind::Key
                 && (id == key("POWER") as usize || id == key("TRANSMIT") as usize)
-                || self.front.profile().is_some_and(|p| match kind {
-                    Kind::Key => p.supports_key(id),
-                    Kind::Encoder => p.supports_encoder(id),
-                    Kind::Pot => p.supports_pot(id),
-                }))
+                || self.front.supports(kind, id))
     }
     fn supports_touch(&self) -> bool {
         self.main && self.front.supports_touch()

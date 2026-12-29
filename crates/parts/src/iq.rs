@@ -476,3 +476,5 @@ mod if_tests;
 // the unchanged default images. Put the optional implementation here.
 #[cfg(feature = "table-rx")]
 pub mod tables;
+mod outside;
+pub use outside::{Outside, OutsideChain, Slice, s_meter_raw};

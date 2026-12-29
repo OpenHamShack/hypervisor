@@ -181,6 +181,26 @@ impl SubCpu {
         });
     }
 
+    /// The firmware version reported from now on, as an update header
+    /// names it: "1.20-E00" puts "120E00" in bytes 3-8, which the main
+    /// program formats back and compares with the one it was built with.
+    /// Anything not of that shape changes nothing.
+    pub fn set_version(&mut self, version: &str) {
+        let v = version.as_bytes();
+        let digit = |i: usize| v.get(i).is_some_and(u8::is_ascii_digit);
+        if v.len() == 8 && v[1] == b'.' && v[4] == b'-' && [0, 2, 3, 6, 7].into_iter().all(digit) {
+            self.status[3..9].copy_from_slice(&[v[0], v[2], v[3], v[5], v[6], v[7]]);
+        }
+    }
+
+    /// Report the same firmware version built for another region ('E'
+    /// or 'J'). Japanese updates carry no sub CPU image and leave its
+    /// header field empty, as the radio keeps the sub CPU's own program;
+    /// their main programs want it built for 'J'.
+    pub fn set_region(&mut self, region: u8) {
+        self.status[6] = region;
+    }
+
     pub fn stress_stats(&self) -> Option<(u64, [u64; 3])> {
         self.stress.as_ref().map(|s| (s.samples, s.maxima))
     }
@@ -415,6 +435,27 @@ mod tests {
         assert_eq!(decode(&f[..n]), (0, s.status.to_vec()));
         let (f, n) = s.frame(s.next_event_ns()).unwrap();
         assert_eq!(decode(&f[..n]), (0, s.status.to_vec()));
+    }
+
+    /// What a release names reaches the main CPU in the very next
+    /// snapshot; a malformed name, or a region alone, changes only what it
+    /// must.
+    #[test]
+    fn the_reported_version_is_the_one_a_release_names() {
+        let mut s = SubCpu::new();
+        let reported = |s: &mut SubCpu| {
+            let (f, n) = s.frame(s.next_event_ns()).unwrap();
+            decode(&f[..n]).1[3..15].to_vec()
+        };
+        s.set_version("1.19-E00");
+        assert_eq!(reported(&mut s), b"119E00101E00");
+        for bad in ["", "1.19", "1.19-E0", "1x19-E00", "1.1a-E00", "1.19-E0x"] {
+            s.set_version(bad);
+        }
+        assert_eq!(reported(&mut s), b"119E00101E00");
+        let mut s = SubCpu::new();
+        s.set_region(b'J');
+        assert_eq!(reported(&mut s), b"120J00101E00");
     }
 
     #[test]

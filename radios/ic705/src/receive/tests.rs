@@ -175,7 +175,8 @@ fn meter_uses_real_calibration_without_writing_guest_memory() {
     );
     assert_eq!(b.parts.ifdsp.level, 300);
     assert_eq!(mem.bytes[off..off + 24], before);
-    assert_eq!(meter_raw(-970, [61, 252, 558]), 61);
+    assert_eq!(meter_raw(-1270, [61, 252, 558]), 61);
+    assert_eq!(meter_raw(-1030, [61, 252, 558]), 61 + (252 - 61) * 4 / 9, "S4");
     assert_eq!(meter_raw(-130, [61, 252, 558]), 558);
 }
 #[test]
