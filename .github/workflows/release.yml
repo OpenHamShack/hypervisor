@@ -32,7 +32,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # 24.04, not -latest: ubuntu-latest moved to glibc 2.43, and a binary
+          # built there will not start on Debian 13 or Ubuntu 24.04 (v0.2.0
+          # was first built that way). 24.04 gives glibc 2.39, as README says.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -97,7 +100,7 @@ jobs:
   release:
     name: publish release
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
