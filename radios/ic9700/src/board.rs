@@ -530,6 +530,19 @@ impl Board {
         Ok(())
     }
 
+    /// Host CPU-work clock for the periodic MTU3 software-service tick.
+    /// At coarse instruction clocks, physical 250 us interrupts can fill
+    /// the guest's deferred ISR queue while foreground work holds its lock.
+    /// Keep at least the CPU work available at the qualified 8 ns clock
+    /// between service ticks. The native clock sweep passes through 12 ns
+    /// and overflows at 16 ns; 8 ns leaves headroom for other IRQ producers.
+    /// Polling timers, protocol deadlines and the OS clock retain guest ns.
+    /// Call before boot. At 8 ns and faster device timing is unchanged.
+    pub fn set_main_work_clock(&mut self, instruction_ns: u32) {
+        assert!(instruction_ns != 0);
+        self.soc.dev.mtu2.set_work_clock(3, instruction_ns.max(8), 8);
+    }
+
     /// `eeprom_image`: the four EEPROM halves, 0x50 first (private, packed
     /// into the board image); `unix_time`: the wall clock at guest time 0,
     /// for the RTC; `aux`: optional release peer metadata in slot 1. IC331's
@@ -612,7 +625,9 @@ impl Board {
         let mut config = core::mem::take(&mut self.soc.dev.spibsc1);
         boot.reset_controller();
         config.reset_controller();
+        let mtu3_clock = self.soc.dev.mtu2.work_clock(3);
         self.soc = Self::main_soc();
+        self.soc.dev.mtu2.set_work_clock(3, mtu3_clock.0, mtu3_clock.1);
         self.soc.dev.wdt = wdt;
         self.soc.dev.spibsc0 = boot;
         self.soc.dev.spibsc1 = config;
@@ -835,6 +850,13 @@ impl Board {
             self.service(ctx, mem);
         }
         r
+    }
+
+    /// `rza1::Soc::quiet_read`: no address it answers is one `read` steps
+    /// a part, probes or services for.
+    #[inline]
+    pub fn quiet_read(&mut self, now_ns: u64, addr: u32, size: u8) -> Option<u32> {
+        self.soc.quiet_read(now_ns, addr, size)
     }
 
     pub fn write(&mut self, ctx: &Ctx, addr: u32, size: u8, value: u32, mem: &mut dyn GuestMem) -> Option<&'static str> {
@@ -1601,6 +1623,33 @@ mod tests {
     use super::*;
     use hv_core::mmio::testkit::Ram;
     use std::vec::Vec;
+
+    #[test]
+    fn main_work_clock_preserves_fast_timing_and_survives_watchdog_reset() {
+        use hv_core::mmio::{Device, Io, testkit::Irqs};
+        for ns in [1u32, 3, 8, 12, 16, 24, 32] {
+            let mut b = Board::new(&[], 0, &[]);
+            b.set_main_work_clock(ns);
+            for _ in 0..2 {
+                let m = &mut b.soc.dev.mtu2;
+                let mut irq = Irqs::default();
+                let mut ram = Ram::new(0, 0);
+                let at = |now_ns| Ctx { now_ns };
+                m.write(&at(0), 0x218, 2, 8000); // TGRA3, free-running P0
+                m.write(&at(0), 0x208, 1, 1); // enable TGIA3
+                m.write(&at(0), 0x280, 1, 0x40); // start channel 3
+                m.update(&at(0), &mut Io { irq: &mut irq, mem: &mut ram });
+                let due = (250_000 * ns.max(8) as u64).div_ceil(8);
+                assert_eq!(m.next_event_ns(), Some(due));
+                m.update(&at(due - 1), &mut Io { irq: &mut irq, mem: &mut ram });
+                assert!(!irq.high(rza1::map::MTU2_TGI3A_IRQ));
+                m.update(&at(due), &mut Io { irq: &mut irq, mem: &mut ram });
+                assert!(irq.high(rza1::map::MTU2_TGI3A_IRQ));
+                assert_eq!(m.read(&at(due), 0x210, 2), 8000);
+                b.main_watchdog_reset();
+            }
+        }
+    }
 
     #[test]
     fn paced_civ_waits_for_consumption_even_when_the_cpu_is_late() {

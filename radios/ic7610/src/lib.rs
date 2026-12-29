@@ -2,7 +2,11 @@
 //! Board behaviour credited to icom-emu's MIT IC-7610 board files supplied
 //! in ic7610-hw.tar (25 Nov 2026); see notes/ic7610.md for limitations.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "pchost")), no_std)]
+
+// Only the `pchost` module needs an allocator (the app's composited LCD
+// frame); every other module stays allocation-free.
+extern crate alloc;
 
 pub mod board;
 pub mod serial;
@@ -57,3 +61,6 @@ pub mod settings;
 pub mod audio;
 
 pub mod gate_trace;
+
+#[cfg(feature = "pchost")]
+pub mod pchost;

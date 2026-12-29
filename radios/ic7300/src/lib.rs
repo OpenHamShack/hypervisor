@@ -5,7 +5,7 @@
 //! here, never in the core or the SoC crate. Facts from icom-emu's
 //! notes/base-loader.md, notes/memory-map.md and machines/ic7300.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "pchost")), no_std)]
 
 use rza1::SocParams;
 
@@ -16,6 +16,10 @@ pub mod fpga;
 pub mod rf;
 pub mod sr595;
 pub mod eeprom;
+/// Host-only Board wrapper for a PC CPU engine (examples/firmware_host.rs,
+/// apps/emulator). Never on by default: a board image has no use for it.
+#[cfg(feature = "pchost")]
+pub mod pchost;
 
 pub const NAME: &str = "IC-7300";
 

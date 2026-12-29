@@ -22,7 +22,7 @@
 //!   CS2 (board.rs has the wiring);
 //! - two 128 KiB EEPROMs on RIIC0, read at boot by bit-banging its pins.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "pchost")), no_std)]
 
 #[cfg(all(feature = "txfixtures", feature = "tx-trace"))]
 compile_error!("txfixtures requires refusing TX sinks, including under dependency feature unification");
@@ -311,6 +311,10 @@ pub mod subcpu_probe;
 
 pub mod receiver_words;
 pub mod rtty;
+/// Host-only Board wrapper for a PC CPU engine (examples/dsp_peer_host.rs,
+/// apps/emulator). Never on by default: a board image has no use for it.
+#[cfg(feature = "pchost")]
+pub mod pchost;
 pub mod adc_routing;
 
 pub mod serial;

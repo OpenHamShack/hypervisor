@@ -12,7 +12,13 @@ model3d = []
 snapshot = ["hv-core/snapshot", "rza1/snapshot", "parts/snapshot"]
 default = []
 gate-trace = ["hv-core/stage2-extra-table"]
-dual = ["rza1/ic7610-display", "gfx3d/ic7610-display"]
+dual = ["rza1/ic7610-display", "gfx3d?/ic7610-display"]
+# The host-only Board wrapper (src/pchost.rs) apps/emulator calls directly,
+# and the shared memory/composite shape pc_run could use instead of its own
+# copy. Never on by default; brings "dual" with it, since Main and SUB only
+# make sense run together on a PC. Needs an allocator (lib.rs's `extern
+# crate alloc`) for the one composited LCD frame it hands back.
+pchost = ["dual", "dep:gfx3d", "parts/host-audio"]
 
 [dependencies]
 tx-guard = { path = "../../crates/tx-guard" }
@@ -21,12 +27,26 @@ rza1 = { path = "../../crates/rza1" }
 parts = { path = "../../crates/parts" }
 # The control table's types (src/model.rs).
 radio3d = { path = "../../crates/radio3d" }
+# Composites SUB's VDC5 scanout for pchost; optional, "dual"'s dev-dependency
+# copy below still backs pc_run regardless of this.
+gfx3d = { path = "../../crates/gfx3d", optional = true }
 
 [dev-dependencies]
+# Host examples run on armhost with our own armv7a interpreter.
+# These dev dependencies are never linked into the radio image or application.
+armhost = { path = "../../crates/armhost" }
+png = "0.18.1"
+serde_json = "1.0"
 gfx3d = { path = "../../crates/gfx3d" }
 hv-core = { path = "../../crates/hv-core", features = ["testkit"] }
 
-# Host-only C ABI for the Unicorn CPU harness; never linked into hv.
+# Host-only C ABI over the Board for a PC CPU loop; never linked into hv.
 [[example]]
 name = "firmware_host"
 crate-type = ["cdylib"]
+
+# Both application CPUs, cooperatively stepped in Rust.
+[[example]]
+name = "pc_run"
+required-features = ["dual"]
+

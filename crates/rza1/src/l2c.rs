@@ -3,7 +3,7 @@
 //! Ported from icom-emu hw/rza1/l2c.c: the ID and type registers answer the
 //! architected PL310 values, cache maintenance operations (0x700-0x7ff)
 //! complete at once and read back 0 (a driver polls them for completion;
-//! storage there hung the earlier Unicorn emulator), everything else holds
+//! storing there hung an earlier emulator), everything else holds
 //! what was written. Nothing is cached: the guest's memory is the A53's,
 //! cached by the A53's own L2.
 

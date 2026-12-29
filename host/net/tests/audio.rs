@@ -235,7 +235,7 @@ fn ic7610_raw_iq_reaches_the_7308_tcp_stream_as_a_gated_1500_hz_tone() {
     assert_eq!(board.parts.audio.dropped, 0);
 }
 
-#[path = "../../../tools/test_support/fuzz.rs"]
+#[path = "support/fuzz.rs"]
 mod fuzz;
 
 #[test]

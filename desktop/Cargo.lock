@@ -144,7 +144,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bcm2710"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hostfb",
  "hv-core",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "bcm2710-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bcm2710",
  "bcm2710-usb",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "bcm2710-usb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bcm2710",
 ]
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "cardstore"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hv-core",
 ]
@@ -882,7 +882,7 @@ version = "0.1.0"
 
 [[package]]
 name = "gdbstub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tx-guard",
 ]
@@ -1065,15 +1065,15 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
 name = "hostfb"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "hv-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "icom-hv-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "armdis",
  "bcm2710-net",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "radio3d",
 ]
@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "parts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hv-core",
  "radio3d",
@@ -2136,7 +2136,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "radio3d"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "raw-window-handle"
@@ -2208,7 +2208,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "rsba1"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tx-guard",
 ]
@@ -2484,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-wire"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "stable_deref_trait"
@@ -2659,7 +2659,7 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "tx-guard"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "type-map"

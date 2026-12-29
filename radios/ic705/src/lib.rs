@@ -8,7 +8,10 @@
 //! here is written from those facts and from the QEMU machine's behaviour
 //! seen from outside (notes/ic705.md).
 
-#![cfg_attr(not(test), no_std)]
+// pchost needs std (file-less, but Vec/Box/slice through std rather than
+// alloc, and it is only ever built for a host PC): gate no_std on it too,
+// same as on test, rather than teaching the rest of the crate about alloc.
+#![cfg_attr(not(any(test, feature = "pchost")), no_std)]
 
 use rza1::SocParams;
 
@@ -28,6 +31,12 @@ pub mod wlan;
 pub mod model;
 #[cfg(test)]
 mod model_tests;
+/// The host-only Board wrapper: shared by the dlopen'ed cdylib example
+/// (examples/firmware_host.rs, used from Python) and the in-process
+/// desktop app (apps/emulator). Moved out of the example so neither has
+/// to duplicate the Memory/Host glue around the production Board.
+#[cfg(feature = "pchost")]
+pub mod pchost;
 
 pub const NAME: &str = "IC-705";
 

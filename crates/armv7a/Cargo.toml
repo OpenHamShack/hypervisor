@@ -1,0 +1,11 @@
+# Our own ARMv7-A (Cortex-A9) interpreter: runs unmodified radio firmware on a
+# PC. Written from Arm's public architecture documentation only
+# (notes/armv7a.md); no dependencies, no_std + alloc for the per-page memo.
+[package]
+name = "armv7a"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+

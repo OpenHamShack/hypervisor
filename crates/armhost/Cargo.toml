@@ -1,0 +1,9 @@
+# Runs an ARMv7-A guest on a host PC CPU engine, against any machine model.
+# Knows no radio, SoC or firmware: the radio supplies a Machine.
+[package]
+name = "armhost"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+armv7a = { path = "../armv7a" }

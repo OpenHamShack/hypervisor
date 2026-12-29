@@ -52,6 +52,9 @@ pub struct Audio {
     hold: [[i16; 2]; 6],
     #[cfg_attr(feature = "snapshot", snapshot(binding))]
     sink: Option<&'static dyn PcmSink>,
+    #[cfg(feature = "pchost")]
+    #[cfg_attr(feature = "snapshot", snapshot(binding))]
+    owned_sink: Option<std::sync::Arc<dyn hv_core::pcm::PcmSink + Send>>,
     #[cfg_attr(feature = "snapshot", snapshot(binding))]
     usb_sink: Option<&'static dyn PcmSink>,
     usb: crate::settings::UsbAf,
@@ -81,6 +84,8 @@ impl Audio {
             wire: [0; 6],
             hold: [[0; 2]; 6],
             sink: None,
+            #[cfg(feature = "pchost")]
+            owned_sink: None,
             usb_sink: None,
             usb: crate::settings::UsbAf { level: 0, split: false, open: [false; 2] },
             usb_mixed: 0,
@@ -101,11 +106,20 @@ impl Audio {
             rx_words: [0; 6],
         }
     }
+    #[cfg(feature = "pchost")]
+    pub fn set_host_speaker(&mut self, sink: std::sync::Arc<dyn hv_core::pcm::PcmSink + Send>) {
+        self.owned_sink = Some(sink);
+    }
+    fn has_speaker(&self) -> bool {
+        #[cfg(feature = "pchost")]
+        if self.owned_sink.is_some() { return true; }
+        self.sink.is_some()
+    }
     pub fn set_speaker(&mut self, sink: &'static dyn PcmSink) {
         self.sink = Some(sink);
     }
     pub fn listening(&self) -> bool {
-        self.usb_sink.is_some() || (self.sink.is_some() && self.gains.iter().any(|&gain| gain != 0))
+        self.usb_sink.is_some() || (self.has_speaker() && self.gains.iter().any(|&gain| gain != 0))
     }
     pub fn set_usb_af(&mut self, sink: &'static dyn PcmSink) { self.usb_sink = Some(sink); }
     pub fn usb_controls(&mut self, controls: crate::settings::UsbAf) {
@@ -217,9 +231,13 @@ impl Audio {
         }
     }
     fn speaker(&mut self, pcm: &[i16]) {
-        if let Some(sink) = self.sink {
+        if self.has_speaker() {
             for &v in pcm { self.speaker_signal.pcm(v); }
             self.samples += pcm.len() as u64;
+        }
+        #[cfg(feature = "pchost")]
+        if let Some(sink) = &self.owned_sink { sink.push(pcm); }
+        if let Some(sink) = self.sink {
             self.dropped += (pcm.len() - sink.push(pcm).min(pcm.len())) as u64;
         }
     }

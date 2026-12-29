@@ -225,6 +225,12 @@ impl Audio {
     pub fn speech_command(&mut self, word: u32) { self.speech.command(word); }
     pub fn reset_speech(&mut self) { self.speech.reset(); }
 
+    /// Session-owned PC output of the existing behavioral speaker mix.
+    #[cfg(feature = "pchost")]
+    pub fn set_host_speaker(&mut self, sink: std::sync::Arc<dyn PcmSink + Send>) {
+        self.spk.set_owned_sink(sink);
+    }
+
     /// Where the speaker goes (the host's audio output).
     pub fn set_speaker(&mut self, sink: &'static dyn PcmSink) {
         self.spk.set_sink(sink);
@@ -584,5 +590,26 @@ mod tests {
         let n_poisoned = ring.pop(&mut poisoned);
         assert!(poisoned[..n_poisoned].iter().all(|&v| v == 0),
             "0x42 byte 1 must not be a beep source");
+    }
+}
+
+#[cfg(all(test, feature = "pchost"))]
+mod host_pcm_tests {
+    use super::*;
+    #[test]
+    fn known_dsp_mix_samples_reach_owned_sink_at_half_the_wire_rate() {
+        let ring = std::sync::Arc::new(parts::audio::host::PcmRing::<8>::new());
+        let mut audio = Audio::new(Config::SILENT);
+        audio.set_host_speaker(ring.clone());
+        // The physical speaker is DSP output, not ARM SSIFTDR. Inject at
+        // that exact behavioral mix boundary; no fabricated playback route.
+        for x in [123i32, -456, 789, -1234, 16000, -16000] {
+            for _ in 0..2 { audio.speaker_frame(x * 256, 65536, false, 0, 0, 0); }
+        }
+        audio.spk.flush();
+        let mut out = [0; 8];
+        assert_eq!(ring.pop(&mut out), 6);
+        assert_eq!(&out[..6], &[123, -456, 789, -1234, 16000, -16000]);
+        assert_eq!(SPEAKER_HZ * 2, FRAME_HZ);
     }
 }

@@ -1,4 +1,4 @@
-#[path = "../../../tools/test_support/fuzz.rs"]
+#[path = "support/fuzz.rs"]
 mod fuzz;
 use fuzz::{Rng, no_alloc};
 use input::share::{DISPLAY, PointerLines, PointerWord, pointer_line};

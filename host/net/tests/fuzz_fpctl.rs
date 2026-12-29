@@ -1,5 +1,5 @@
 //! Parser-only controls: this mock has no transmit key or hardware path.
-#[path = "../../../tools/test_support/fuzz.rs"]
+#[path = "support/fuzz.rs"]
 mod fuzz;
 use fuzz::{Rng, no_alloc};
 use parts::fpctl::{self, Fpctl, Radio, Tables};

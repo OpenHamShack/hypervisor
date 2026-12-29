@@ -78,6 +78,11 @@ ethernet = ["rza1/ether-wire", "hv-core/guest-net"]
 
 snapshot = ["nios2?/snapshot", "rl78?/snapshot", "armv6m?/snapshot", "hv-core/snapshot", "rza1/snapshot", "parts/snapshot"]
 dsp-peer-capture = []
+# The host-only Board wrapper (src/pchost.rs) shared by dsp_peer_host,
+# pc_run and apps/emulator. Never on by default. It brings
+# dsp-peer-capture with it because every host it serves has always run
+# with it, so the app boots exactly the Board pc_run measures.
+pchost = ["dsp-peer-capture", "parts/host-audio"]
 # Experimental receive control peer, using private IC331 in AUXF 0. Pi
 # mode-return quiescence and DV samples/audio remain unqualified; see note.
 dsp-c5517 = ["dep:c55x"]
@@ -106,6 +111,8 @@ radio3d = { path = "../../crates/radio3d" }
 input = { path = "../../crates/input" }
 
 [dev-dependencies]
+# pc_run: armhost's run loop on our own armv7a interpreter.
+armhost = { path = "../../crates/armhost" }
 hv-core = { path = "../../crates/hv-core", features = ["testkit"] }
 
 [build-dependencies]
@@ -114,7 +121,7 @@ sha2 = "0.10.9"
 [[example]]
 name = "dsp_peer_host"
 crate-type = ["cdylib"]
-required-features = ["dsp-peer-capture"]
+required-features = ["pchost"]
 
 [[example]]
 name = "subcpu_probe"
@@ -147,3 +154,8 @@ required-features = ["frontcpu-real"]
 [[example]]
 name = "subcpu_handover"
 required-features = ["subcpu-real", "snapshot"]
+
+# Host-only PC runner; firmware and landmarks are supplied at run time.
+[[example]]
+name = "pc_run"
+required-features = ["pchost"]

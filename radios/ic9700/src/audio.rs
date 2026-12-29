@@ -638,6 +638,12 @@ impl FpgaAudio {
         self.cfg
     }
 
+    /// Session-owned PC output of the existing behavioral speaker mix.
+    #[cfg(feature = "pchost")]
+    pub fn set_host_speaker(&mut self, sink: std::sync::Arc<dyn PcmSink + Send>) {
+        self.spk.set_owned_sink(sink);
+    }
+
     /// Where the speaker goes (the host's audio output).
     pub fn set_speaker(&mut self, sink: &'static dyn PcmSink) {
         self.spk.set_sink(sink);

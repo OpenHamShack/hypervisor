@@ -591,6 +591,10 @@ impl Board {
         }
     }
     pub fn set_speaker(&mut self, sink: &'static dyn hv_core::pcm::PcmSink) { self.parts.audio.set_speaker(sink); self.speaker.set_sink(sink); }
+    #[cfg(feature = "pchost")]
+    pub fn set_host_speaker(&mut self, sink: std::sync::Arc<dyn hv_core::pcm::PcmSink + Send>) {
+        self.speaker.set_host_speaker(sink);
+    }
     /// Interleaved 48 kHz stereo USB AF, before speaker AF controls.
     pub fn set_usb_af(&mut self, sink: &'static dyn hv_core::pcm::PcmSink) { self.parts.audio.set_usb_af(sink); }
     pub fn listening(&self) -> bool { self.parts.audio.listening() }

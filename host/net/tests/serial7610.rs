@@ -1,6 +1,6 @@
 //! Production 7309 TCP service, timer mover and IC-7610 UARTs.
-//! CPU MMIO stands in for firmware here; native policy leaves have a separate
-//! Unicorn test. No host device or external network is opened.
+//! CPU MMIO stands in for firmware here. No host device or external network
+//! is opened.
 use bcm2710_net::links::Link;
 use hv_core::mmio::{Ctx, testkit::Ram};
 use ic7610::{

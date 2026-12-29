@@ -178,4 +178,24 @@ __pycache__/
 /tasks/ihv-uncachedcost.bundle
 /tasks/ihv-uncachedcost2.bundle
 /tasks/ihv-uncachedcost3.bundle
+/tasks/ihv-pcrun7300.bundle
+
+/tasks/ihv-pcrun9700.bundle
+/tasks/ihv-armvec.bundle
+
+/tasks/ihv-emuapp2.bundle
+
+/tasks/ihv-armradios.bundle
+
+
+/tasks/ihv-pcrun7610.bundle
+
+/tasks/ihv-pcrun7610b.bundle
+
+/tasks/ihv-7610rust.bundle
+
+/tasks/ihv-bootfarm.bundle
+
+# PC speaker task delivery artifact.
+/tasks/ihv-speaker.bundle
 /target

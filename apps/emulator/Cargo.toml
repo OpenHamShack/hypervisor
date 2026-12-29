@@ -1,0 +1,44 @@
+[package]
+name = "emulator"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The desktop app (../../desktop) is a network CLIENT to a Pi and stays
+# that way; this is the other half, a standalone "just the emulator"
+# window that runs a radio's firmware in-process on a plain PC. Bring-your-own-firmware: nothing of Icom's ships in this binary.
+[[bin]]
+name = "ohs-emulator"
+path = "src/main.rs"
+
+[dependencies]
+armhost = { path = "../../crates/armhost" }
+ic705 = { path = "../../radios/ic705", features = ["pchost"] }
+ic7300 = { path = "../../radios/ic7300", features = ["pchost"] }
+ic9700 = { path = "../../radios/ic9700", features = ["pchost"] }
+ic7610 = { path = "../../radios/ic7610", features = ["pchost"] }
+# The front-panel control tables' types, shared by all three radios.
+parts = { path = "../../crates/parts" }
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+serde_json = "1.0"
+# --lcd-snapshot (src/cli.rs); already in the workspace lock, pure Rust.
+png = "0.18"
+
+# Same version as desktop/audio-output, available on all three PC platforms.
+cpal = { version = "=0.15.3", default-features = false }
+
+# Windows falls back to wgpu's Direct3D 12 when OpenGL 2 is missing
+# (src/main.rs): a VM, a Remote Desktop session or a PC on Microsoft's
+# basic display driver has only GDI's OpenGL 1.1, and egui_glow refuses to
+# start ("egui_glow requires opengl 2.0+", seen on a Win11 VM).
+# D3D12 has WARP, Windows' own software rasteriser, on every Windows 10/11
+# install, so nothing extra ships. DX12 only: no Vulkan/GLES backends in
+# the exe, and the other platforms do not build wgpu at all.
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wgpu"] }
+wgpu = { version = "27", default-features = false, features = ["dx12", "wgsl"] }
+
+[dev-dependencies]
+# The SoC's CPG and VDC5 register offsets, for driving each radio's Board
+# the way its firmware would in the LCD tests (src/radio.rs).
+rza1 = { path = "../../crates/rza1" }

@@ -1,5 +1,5 @@
 //! RF parsers and their real receive adapters, with synthetic guest memory.
-#[path = "../../../tools/test_support/fuzz.rs"]
+#[path = "support/fuzz.rs"]
 mod fuzz;
 use fuzz::{Rng, no_alloc};
 use hv_core::mmio::GuestMem;

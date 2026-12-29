@@ -428,6 +428,13 @@ impl Board {
         r
     }
 
+    /// `rza1::Soc::quiet_read`: no address it answers is one `read` drives
+    /// pins or services for.
+    #[inline]
+    pub fn quiet_read(&mut self, now_ns: u64, addr: u32, size: u8) -> Option<u32> {
+        self.soc.quiet_read(now_ns, addr, size)
+    }
+
     pub fn write(&mut self, ctx: &Ctx, addr: u32, size: u8, value: u32, mem: &mut dyn GuestMem) -> Option<&'static str> {
         let r = self.soc.write(ctx, addr, size, value, mem, &mut self.parts);
         if addr.wrapping_sub(map::SCIF0_BASE) < SCIF_SPAN || addr.wrapping_sub(map::GPIO_BASE) < map::GPIO_SIZE {

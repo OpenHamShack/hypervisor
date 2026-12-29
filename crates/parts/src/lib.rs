@@ -7,7 +7,7 @@
 //! sheet (the LAN8710A Ethernet PHY and the MDIO frames it is reached by,
 //! which icom-emu does not model), and none of them knows how it is wired:
 //! the radio's board code connects them.
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "host-audio")), no_std)]
 
 pub mod audio;
 pub mod bitbang_i2c;

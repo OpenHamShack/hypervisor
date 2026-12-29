@@ -5,6 +5,8 @@ version.workspace = true
 license.workspace = true
 
 [features]
+# Owned speaker sinks for short-lived PC sessions; firmware remains no_std.
+host-audio = []
 snapshot = ["hv-core/snapshot"]
 # Opt-in hooks only; no vendor data or changed generic DSP in default builds.
 table-rx = []

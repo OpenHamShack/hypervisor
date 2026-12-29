@@ -15,6 +15,9 @@ subcpu-stress = []
 snapshot = ["hv-core/snapshot", "rza1/snapshot", "parts/snapshot"]
 usb-gps = ["dep:gps"]
 wifi-radio = ["hv-core/wifi-radio"]
+# The host-only Board wrapper (src/pchost.rs): needs std, so never on by
+# default, lest a firmware image build silently try to link it.
+pchost = ["parts/host-audio"]
 
 [dependencies]
 tx-guard = { path = "../../crates/tx-guard" }
@@ -30,11 +33,19 @@ rsba1 = { path = "../../crates/rsba1" }
 
 [dev-dependencies]
 hv-core = { path = "../../crates/hv-core", features = ["testkit"] }
+# pc_run: armhost's run loop on our own armv7a interpreter.
+armhost = { path = "../../crates/armhost" }
 
 # Host-only instruction runner; never linked into an image.
 [[example]]
 name = "firmware_host"
 crate-type = ["cdylib"]
+required-features = ["pchost"]
+
+# Host-only PC runner: armhost loop + the armv7a engine; never in an image.
+[[example]]
+name = "pc_run"
+required-features = ["pchost"]
 
 # Host-only private Bluetooth driver conformance; never linked into an image.
 [[example]]

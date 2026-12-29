@@ -454,6 +454,13 @@ impl Board {
         r
     }
 
+    /// `rza1::Soc::quiet_read`: no address it answers is one `read` drives
+    /// pins, logs or services for.
+    #[inline]
+    pub fn quiet_read(&mut self, now_ns: u64, addr: u32, size: u8) -> Option<u32> {
+        self.soc.quiet_read(now_ns, addr, size)
+    }
+
     pub fn write(&mut self, ctx: &Ctx, addr: u32, size: u8, value: u32, mem: &mut dyn GuestMem) -> Option<&'static str> {
         if addr == SUB_SCR {
             self.log_sub(ctx.now_ns, b'S', value as u8);

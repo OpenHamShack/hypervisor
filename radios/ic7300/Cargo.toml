@@ -26,6 +26,9 @@ tx-trace = []
 # one `Option` field and a push on an already-computed sample, but it
 # stays its own feature so a normal image never carries the branch.
 ft8tap = []
+# The host-only Board wrapper (src/pchost.rs) shared by the examples below
+# and apps/emulator. Never on by default, so a board image cannot link it.
+pchost = ["parts/host-audio"]
 
 [dependencies]
 tx-guard = { path = "../../crates/tx-guard" }
@@ -38,10 +41,17 @@ radio3d = { path = "../../crates/radio3d" }
 input = { path = "../../crates/input" }
 
 [dev-dependencies]
+# pc_run: armhost's run loop on our own armv7a interpreter.
+armhost = { path = "../../crates/armhost" }
 c674x = { path = "../../crates/c674x" }
 hv-core = { path = "../../crates/hv-core", features = ["testkit"] }
 
-# Host-only C ABI for the Unicorn CPU harness; never linked into hv.
+# Host-only Board bridge and PC runner; never linked into a board image.
 [[example]]
 name = "firmware_host"
 crate-type = ["cdylib"]
+required-features = ["pchost"]
+
+[[example]]
+name = "pc_run"
+required-features = ["pchost"]

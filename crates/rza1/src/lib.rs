@@ -419,6 +419,7 @@ const fn slot_of(base: u32) -> usize {
     panic!("no slot at that base")
 }
 const STBC_SLOT: usize = slot_of(map::STBC_BASE);
+const OSTM_SLOT: usize = slot_of(map::OSTM0_BASE);
 
 /// Each slot's module-standby gate (mstp.rs), in `MAP` order.
 const GATES: [mstp::Gate; MAP.len()] = {
@@ -1104,6 +1105,29 @@ impl Soc {
         }
     }
 
+    /// A read `read` would answer with no other effect, or None to take
+    /// the full path. Only OSTM, the firmware's busy-wait clock: the IC-705
+    /// polls OSTM1's CNT once per 90 guest instructions while it boots,
+    /// and the full read's settle, and the IRQ line and next deadline a
+    /// caller then reads back, cost far more than the count. Reading OSTM
+    /// changes nothing; the update after it can only pulse a match that
+    /// has fallen due, and none can be before `due`, the earliest of every
+    /// device's deadlines. So this answers before `due`, while no DMA waits
+    /// on the slot and module standby lets the read through, and its
+    /// caller may keep the IRQ line, the deadline, memory and faults as
+    /// they were.
+    #[inline]
+    pub fn quiet_read(&mut self, now_ns: u64, addr: u32, size: u8) -> Option<u32> {
+        let o = addr.wrapping_sub(map::OSTM0_BASE);
+        if o >= 2 * ostm::CHANNEL_STRIDE || now_ns >= self.due || self.dma_waits & (1 << OSTM_SLOT) != 0 {
+            return None;
+        }
+        if self.params.module_stops && self.gated(OSTM_SLOT, addr) {
+            return None;
+        }
+        Some(self.dev.ostm.read(&Ctx { now_ns }, o, size))
+    }
+
     /// A guest read: the value and the device's name, or None if nothing
     /// is mapped there (the caller logs it; the guest reads zero).
     pub fn read(&mut self, ctx: &Ctx, addr: u32, size: u8, mem: &mut dyn GuestMem, peers: &mut dyn Peers) -> Option<(u32, &'static str)> {
@@ -1288,6 +1312,53 @@ mod tests {
         soc.dev.spibsc0.attach(Box::leak(vec![0xff; 16 << 20].into_boxed_slice()), soc.params.flash_part, |_, _| {});
         assert_eq!(soc.dev.spibsc0.status_at(0), spibsc::SR_BP);
         assert_eq!(soc.dev.spibsc1.status_at(0), 0, "boot defaults do not affect the second controller");
+    }
+
+    /// `quiet_read` gives what `read` gives, and stands aside whenever the
+    /// full read could do more: at or after a deadline, where the full
+    /// read pulses OSTM's match, and under module standby.
+    #[test]
+    fn quiet_reads_match_full_reads_and_stop_at_the_first_deadline() {
+        let at = |now_ns| Ctx { now_ns };
+        let ostm1 = map::OSTM0_BASE + ostm::CHANNEL_STRIDE;
+        let mut mem = Ram::new(0x2000_0000, 0x1000);
+        let mut soc = Soc::new(IC7300);
+        let mut twin = Soc::new(IC7300);
+        for s in [&mut soc, &mut twin] {
+            // OSTM1 free-running, matching 1000 counts in.
+            s.write(&at(0), ostm1 + 0x20, 4, 2, &mut mem, &mut NoPeers);
+            s.write(&at(0), ostm1, 4, 1000, &mut mem, &mut NoPeers);
+            s.write(&at(0), ostm1 + 0x14, 4, 1, &mut mem, &mut NoPeers);
+        }
+        let due = soc.next_event_ns().unwrap();
+        assert!(due > 1000, "the match is in the future: {due}");
+        let (mut quiet, mut full_reads) = (0, 0);
+        for now in (0..due + 500).step_by(97) {
+            for reg in [0, 4, 0x10, 0x20] {
+                // The deadline moves on once the full read has pulsed the match.
+                let due = soc.next_event_ns().unwrap();
+                let full = twin.read(&at(now), ostm1 + reg, 4, &mut mem, &mut NoPeers).unwrap().0;
+                match soc.quiet_read(now, ostm1 + reg, 4) {
+                    Some(v) => {
+                        assert!(now < due);
+                        assert_eq!(v, full, "register {reg:#x} at {now} ns");
+                        quiet += 1;
+                    }
+                    None => {
+                        assert!(now >= due, "stood aside early, at {now} ns");
+                        assert_eq!(soc.read(&at(now), ostm1 + reg, 4, &mut mem, &mut NoPeers).unwrap().0, full);
+                        full_reads += 1;
+                    }
+                }
+                assert_eq!(soc.next_event_ns(), twin.next_event_ns(), "at {now} ns");
+                assert_eq!(soc.irq_line(), twin.irq_line());
+            }
+        }
+        assert!(quiet > 0 && full_reads == 1, "{quiet} quiet, {full_reads} full");
+        assert!(soc.quiet_read(0, map::OSTM0_BASE - 4, 4).is_none(), "only OSTM");
+
+        let mut gated = Soc::new(SocParams { module_stops: true, ..IC7300 });
+        assert!(gated.quiet_read(0, ostm1 + 4, 4).is_none(), "OSTM is in module standby out of reset");
     }
 
     #[test]

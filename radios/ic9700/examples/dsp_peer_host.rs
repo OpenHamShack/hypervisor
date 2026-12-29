@@ -1,8 +1,15 @@
-//! Host-only bridge: Unicorn executes instructions; the production Rust
+//! Host-only bridge: a PC CPU engine executes instructions; the production Rust
 //! Board handles every device access and DMA against the same memory.
-use hv_core::mmio::{Ctx, GuestMem};
-use ic9700::board::Board;
+//!
+//! The plain Board glue (memory map, read/write/tick, the unmodelled-access
+//! latch) is `ic9700::pchost` (feature `pchost`), shared with the
+//! in-process desktop app (apps/emulator). What stays here is this cdylib's
+//! own: the C ABI, the DSP-peer binding, the SPI wire capture and the
+//! register-catalogue sink. Every exported function behaves as it did
+//! before that move. `pc_run` includes this file as `host`.
+pub(crate) use ic9700::pchost::Host;
 use ic9700::dvdsp::PeerEvent;
+use ic9700::pchost;
 use std::slice;
 #[cfg(feature = "regcat")]
 #[path = "common/regcat_sink.rs"]
@@ -57,51 +64,6 @@ unsafe extern "C" fn model_bind_dsp(h: *mut Host, handle: usize, callback: PeerC
     h.board.parts.dsp.set_control(h.board.parts.cpld.ctrl());
 }
 
-struct Memory {
-    ram: *mut u8,
-    flash: *mut u8,
-    ext: *mut u8,
-}
-impl Memory {
-    fn at(&self, a: u32, n: usize, write: bool) -> Result<*mut u8, ()> {
-        for (base, size, p, ro) in [
-            (0x20000000, 10 << 20, self.ram, false),
-            (0x18000000, 16 << 20, self.flash, true),
-            (0x0c000000, 8 << 20, self.ext, false),
-        ] {
-            if let Some(off) = a.checked_sub(base) {
-                if off as usize + n <= size && (!ro || !write) {
-                    return Ok(unsafe { p.add(off as usize) });
-                }
-            }
-        }
-        Err(())
-    }
-}
-impl GuestMem for Memory {
-    fn read(&mut self, a: u32, out: &mut [u8]) -> Result<(), ()> {
-        unsafe {
-            out.copy_from_slice(slice::from_raw_parts(
-                self.at(a, out.len(), false)?,
-                out.len(),
-            ))
-        };
-        Ok(())
-    }
-    fn write(&mut self, a: u32, data: &[u8]) -> Result<(), ()> {
-        unsafe {
-            slice::from_raw_parts_mut(self.at(a, data.len(), true)?, data.len())
-                .copy_from_slice(data)
-        };
-        Ok(())
-    }
-}
-struct Host {
-    board: Board,
-    mem: Memory,
-    bad_access: Option<(u32, bool)>,
-}
-
 #[cfg(feature = "dsp-c5517")]
 fn host_ticks() -> u64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -134,7 +96,7 @@ unsafe extern "C" fn model_c5517_stat(h: *mut Host, kind: u8) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_new(
+pub(crate) unsafe extern "C" fn model_new(
     ram: *mut u8,
     flash: *mut u8,
     ext: *mut u8,
@@ -142,54 +104,27 @@ unsafe extern "C" fn model_new(
     eeprom_len: usize,
 ) -> *mut Host {
     DSP_FAULT.with(|f| f.set(false));
-    Box::into_raw(Box::new(Host {
-        board: {
-            let image = unsafe { slice::from_raw_parts(eeprom, eeprom_len) };
-            let mut board = Board::new(image, 0, &[]);
-            board.parts.dsp.wire_observer = Some(observe);
-            board
-        },
-        mem: Memory { ram, flash, ext },
-        bad_access: None,
-    }))
+    let image = unsafe { slice::from_raw_parts(eeprom, eeprom_len) };
+    let mut host = Box::new(pchost::new_host(ram, flash, ext, image));
+    host.board.parts.dsp.wire_observer = Some(observe);
+    Box::into_raw(host)
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_free(h: *mut Host) {
+pub(crate) unsafe extern "C" fn model_free(h: *mut Host) {
     unsafe { drop(Box::from_raw(h)) };
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_read(h: *mut Host, ns: u64, addr: u32, size: u8) -> u32 {
-    let h = unsafe { &mut *h };
-    if let Some(value) = h.board.fast_access(ns, addr, false, 0) {
-        return value & (u32::MAX >> (32 - u32::from(size) * 8));
-    }
-    match h.board.read(&Ctx { now_ns: ns }, addr, size, &mut h.mem) {
-        Some(result) => result.0,
-        None => {
-            h.bad_access.get_or_insert((addr, false));
-            0 // The CPU harness stops at this access; execution cannot resume.
-        }
-    }
+pub(crate) unsafe extern "C" fn model_read(h: *mut Host, ns: u64, addr: u32, size: u8) -> u32 {
+    pchost::read(unsafe { &mut *h }, ns, addr, size)
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_fault(h: *mut Host) -> u64 {
-    unsafe { &*h }.bad_access.map_or(0, |(addr, write)| {
-        (1 << 32) | (u64::from(write) << 33) | u64::from(addr)
-    })
+pub(crate) unsafe extern "C" fn model_fault(h: *mut Host) -> u64 {
+    pchost::fault(unsafe { &*h })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_write(h: *mut Host, ns: u64, addr: u32, size: u8, value: u32) {
-    let h = unsafe { &mut *h };
-    if h.board.fast_access(ns, addr, true, value).is_some() {
-        return;
-    }
-    if h.board
-        .write(&Ctx { now_ns: ns }, addr, size, value, &mut h.mem)
-        .is_none()
-    {
-        h.bad_access.get_or_insert((addr, true));
-    }
+pub(crate) unsafe extern "C" fn model_write(h: *mut Host, ns: u64, addr: u32, size: u8, value: u32) {
+    pchost::write(unsafe { &mut *h }, ns, addr, size, value);
 }
 /// One FFI crossing per MMIO access. Flags carry IRQ and sticky rejection;
 /// the value remains the low 32 bits, including a legitimate all-ones read.
@@ -221,15 +156,13 @@ unsafe extern "C" fn model_access(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_tick(h: *mut Host, ns: u64) -> bool {
-    let h = unsafe { &mut *h };
+pub(crate) unsafe extern "C" fn model_tick(h: *mut Host, ns: u64) -> bool {
     regcat_now(ns);
-    h.board.run_due(&Ctx { now_ns: ns }, &mut h.mem);
-    h.board.irq_line()
+    pchost::tick(unsafe { &mut *h }, ns)
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn model_next(h: *mut Host) -> u64 {
-    unsafe { &mut *h }.board.next_event_ns().unwrap_or(u64::MAX)
+    pchost::next_event_ns(unsafe { &*h })
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn model_civ_feed(h: *mut Host, data: *const u8, len: usize) -> usize {
@@ -239,11 +172,11 @@ unsafe extern "C" fn model_civ_feed(h: *mut Host, data: *const u8, len: usize) -
     if !tx_guard::civ(frame, 0xa2) {
         return 0;
     }
-    unsafe { &mut *h }.board.civ_feed(frame)
+    pchost::civ_feed(unsafe { &mut *h }, frame)
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn model_civ_take(h: *mut Host) -> i32 {
-    unsafe { &mut *h }.board.civ_take().map_or(-1, i32::from)
+    pchost::civ_take(unsafe { &mut *h }).map_or(-1, i32::from)
 }
 
 static WIRE: std::sync::Mutex<Vec<(u64, u8, u8)>> = std::sync::Mutex::new(Vec::new());
@@ -265,12 +198,13 @@ unsafe extern "C" fn model_capture(path: *const std::ffi::c_char) -> bool {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn model_irq(h: *mut Host) -> bool {
-    unsafe { &mut *h }.board.irq_line()
+    pchost::irq(unsafe { &*h })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hv_core::mmio::Ctx;
     struct Rig {
         h: *mut Host,
         _ram: Vec<u8>,
@@ -339,6 +273,9 @@ mod tests {
             openvg::{CTRL, OpenVg},
         };
         let r = Rig::new();
+        // The production SoC resets with the GPU clock stopped. Exercise
+        // its ordinary CPG enable before comparing with a bare OpenVg.
+        unsafe { model_write(r.h, 0, map::CPG_BASE + rza1::mstp::stbcr(10), 1, 0xfe) };
         let mut vg = Box::new(OpenVg::new(map::OPENVG_INT0_IRQ));
         let mut irq = Irqs::default();
         let mut mem = Ram::new(0x2000_0000, 0x1000);

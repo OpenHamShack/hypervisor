@@ -129,8 +129,12 @@ struct Chan {
 }
 
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
-#[cfg_attr(feature = "snapshot", snapshot(version = 1))]
+#[cfg_attr(feature = "snapshot", snapshot(version = 2))]
 pub struct Mtu2 {
+    /// Optional model work clocks (guest ns / reference work ns). Defaults
+    /// to physical time. Independent per channel: polling timeouts need not
+    /// be slowed with a periodic software-service interrupt.
+    work_clock: [(u32, u32); NCH],
     p0_hz: u64,
     regs: [u8; SIZE as usize],
     ch: [Chan; NCH],
@@ -155,10 +159,27 @@ impl Mtu2 {
     /// Initialized"): the counters stop and every request drops at the
     /// next `update`.
     pub fn standby_reset(&mut self) {
-        let (p0_hz, irq_level) = (self.p0_hz, self.irq_level);
+        let (p0_hz, irq_level, work_clock) = (self.p0_hz, self.irq_level, self.work_clock);
         *self = Mtu2::new(p0_hz as u32);
         self.irq_level = irq_level;
+        self.work_clock = work_clock;
         self.dirty = true;
+    }
+
+    /// Select a work clock before starting a channel. `guest_ns` units of
+    /// guest time represent `work_ns` units of its reference clock. Counter
+    /// readback and IRQ deadlines use the same rational conversion, without
+    /// rounding the peripheral frequency. Hardware-time users leave 1:1.
+    pub fn set_work_clock(&mut self, channel: usize, guest_ns: u32, work_ns: u32) {
+        assert!(guest_ns != 0 && work_ns != 0);
+        assert_eq!(self.ch[channel].rate, 0, "configure a stopped timer");
+        self.work_clock[channel] = if guest_ns == work_ns { (1, 1) } else { (guest_ns, work_ns) };
+        self.dirty = true;
+    }
+
+    /// The configured guest/reference work-time ratio, including standby.
+    pub fn work_clock(&self, channel: usize) -> (u32, u32) {
+        self.work_clock[channel]
     }
 
     /// A register as a read gives it, without that read's effects, or None
@@ -206,7 +227,7 @@ impl Mtu2 {
         regs[0x20d] = 0x80;
         regs[0x234] = 0x01;
         let z = Chan { origin_ns: 0, consumed: 0, rate: 0, cnt: 0 };
-        Mtu2 { p0_hz: p0_hz as u64, regs, ch: [z; NCH], irq_level: 0, dirty: false, last_ns: 0, next_match: None, seen: [0; NCH], seen2: 0 }
+        Mtu2 { work_clock: [(1, 1); NCH], p0_hz: p0_hz as u64, regs, ch: [z; NCH], irq_level: 0, dirty: false, last_ns: 0, next_match: None, seen: [0; NCH], seen2: 0 }
     }
 
     fn reg16(&self, off: usize) -> u16 {
@@ -337,7 +358,13 @@ impl Mtu2 {
 
     fn counts_at(&self, c: usize, now: u64) -> u64 {
         let ch = &self.ch[c];
-        (now.saturating_sub(ch.origin_ns) as u128 * ch.rate as u128 / 1_000_000_000) as u64
+        let (guest_ns, work_ns) = self.work_clock[c];
+        let counts = now.saturating_sub(ch.origin_ns) as u128 * ch.rate as u128;
+        if guest_ns == work_ns {
+            (counts / 1_000_000_000) as u64
+        } else {
+            (counts * work_ns as u128 / (1_000_000_000u128 * guest_ns as u128)) as u64
+        }
     }
 
     /// Bring channel c's TCNT and flags up to `now`.
@@ -408,7 +435,9 @@ impl Mtu2 {
         }
         // The first nanosecond at which counts_at() reaches the match.
         let counts = (ch.consumed + d) as u128;
-        Some(ch.origin_ns + (counts * 1_000_000_000).div_ceil(ch.rate as u128) as u64)
+        let (guest_ns, work_ns) = self.work_clock[c];
+        Some(ch.origin_ns + (counts * 1_000_000_000 * guest_ns as u128)
+            .div_ceil(ch.rate as u128 * work_ns as u128) as u64)
     }
 
     /// Phase-counting input for channel 1 or 2: `steps` counts up (+) or
@@ -604,6 +633,52 @@ mod tests {
     const TGRA_3: u32 = 0x218;
     const TSR_3: u32 = 0x22c;
     const TGI3A: u32 = 154;
+
+    #[test]
+    fn periodic_work_clock_keeps_counter_and_interrupt_deadlines_together() {
+        for instruction_ns in [1u32, 2, 3, 4, 6, 7, 8, 12, 16, 24, 32, 64] {
+            let mut r = Rig::new();
+            let guest = instruction_ns.max(3);
+            r.m.set_work_clock(3, guest, 3);
+            r.w(0, TCR_3, 1, 0);
+            r.w(0, TGRA_3, 2, 8000);
+            r.w(0, TIER_3, 1, 1);
+            r.w(0, 0x280, 1, 0x40);
+            // Include a counter wrap and a non-integral clock ratio (7:3).
+            for tick in 1..=10u64 {
+                let counts = tick * 8000;
+                let due = (tick * 250_000 * guest as u64).div_ceil(3);
+                assert_eq!(r.m.next_event_ns(), Some(due));
+                assert_eq!(r.r(due - 1, TCNT_3, 2), (counts - 1) as u16 as u32);
+                assert_eq!(r.r(due - 1, TSR_3, 1) & 1, 0);
+                r.run(due);
+                assert!(r.irqs.high(TGI3A));
+                assert_eq!(r.r(due, TCNT_3, 2), counts as u16 as u32);
+                assert_eq!(r.r(due, TSR_3, 1) & 1, 1);
+                r.w(due, TSR_3, 1, 0xfe);
+                assert!(!r.irqs.high(TGI3A));
+                r.w(due, TGRA_3, 2, (counts + 8000) as u16 as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn work_clock_is_per_channel_and_survives_module_standby() {
+        let mut r = Rig::new();
+        r.m.set_work_clock(3, 32, 3);
+        r.m.standby_reset();
+        r.run(0);
+        r.w(0, TGRA_3, 2, 8000);
+        r.w(0, TIER_3, 1, 1);
+        r.w(0, 0x308, 2, 8000); // channel 0 retains the physical P0 clock
+        r.w(0, 0x304, 1, 1);
+        r.w(0, 0x280, 1, 0x41);
+        assert_eq!(r.m.next_event_ns(), Some(250_000));
+        assert_eq!(r.r(250_000, 0x305, 1) & 1, 1);
+        assert_eq!(r.r(250_000, TSR_3, 1) & 1, 0);
+        assert_eq!(r.r(250_000, TCNT_3, 2), 750);
+        assert_eq!(r.m.work_clock(3), (32, 3));
+    }
 
     /// A channel cleared every 100 counts (CCLR on TGRA) and left unread
     /// for ten seconds: TCNT is where the cycle puts it, a TGR beyond the

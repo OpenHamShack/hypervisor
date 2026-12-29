@@ -379,6 +379,9 @@ const SPK_CHUNK: usize = 36;
 pub struct Speaker {
     #[cfg_attr(feature = "snapshot", snapshot(binding))]
     sink: Option<&'static dyn PcmSink>,
+    #[cfg(feature = "host-audio")]
+    #[cfg_attr(feature = "snapshot", snapshot(binding))]
+    owned_sink: Option<std::sync::Arc<dyn PcmSink + Send>>,
     #[cfg_attr(feature = "snapshot", snapshot(binding))]
     stream: Option<&'static dyn PcmSink>,
     channels: usize,
@@ -395,11 +398,20 @@ pub struct Speaker {
 
 impl Speaker {
     pub const fn new() -> Speaker {
-        Speaker { sink: None, stream: None, channels: 1, stream_buf: [0; SPK_CHUNK * 2], stereo_half: [0; 2], buf: [0; SPK_CHUNK], n: 0, half: None, samples: 0, peak: 0 }
+        Speaker {
+            #[cfg(feature = "host-audio")]
+            owned_sink: None,
+            sink: None, stream: None, channels: 1, stream_buf: [0; SPK_CHUNK * 2], stereo_half: [0; 2], buf: [0; SPK_CHUNK], n: 0, half: None, samples: 0, peak: 0 }
     }
 
     pub fn set_sink(&mut self, sink: &'static dyn PcmSink) {
         self.sink = Some(sink);
+    }
+
+    /// A PC session owns its sink instead of leaking it as a firmware static.
+    #[cfg(feature = "host-audio")]
+    pub fn set_owned_sink(&mut self, sink: std::sync::Arc<dyn PcmSink + Send>) {
+        self.owned_sink = Some(sink);
     }
 
     /// Independent receive-only consumer; HDMI keeps its original mono mix.
@@ -411,6 +423,8 @@ impl Speaker {
 
     /// Whether anything hears it.
     pub fn listening(&self) -> bool {
+        #[cfg(feature = "host-audio")]
+        if self.owned_sink.is_some() { return true; }
         self.sink.is_some() || self.stream.is_some()
     }
 
@@ -451,6 +465,10 @@ impl Speaker {
     pub fn flush(&mut self) {
         if self.n == 0 {
             return;
+        }
+        #[cfg(feature = "host-audio")]
+        if let Some(s) = &self.owned_sink {
+            s.push(&self.buf[..self.n]);
         }
         if let Some(s) = self.sink {
             s.push(&self.buf[..self.n]);
@@ -563,3 +581,31 @@ mod tests {
         assert_eq!(s.peak, (2 << 20) >> 9);
     }
 }
+
+#[cfg(all(test, feature = "host-audio"))]
+mod owned_sink_tests {
+    use super::*;
+    use std::sync::Arc;
+    use hv_core::pcm::Ring;
+
+    #[test]
+    fn session_sink_delivers_pcm_and_is_released_with_speaker() {
+        let ring = Arc::new(Ring::<128>::new());
+        let weak = Arc::downgrade(&ring);
+        let mut speaker = Speaker::new();
+        speaker.set_owned_sink(ring.clone());
+        assert!(speaker.listening());
+        for _ in 0..72 { speaker.frame(256_000); }
+        let mut pcm = [0; 36];
+        assert_eq!(ring.pop(&mut pcm), 36);
+        assert_eq!(pcm, [1000; 36]);
+        drop(ring);
+        assert!(weak.upgrade().is_some());
+        drop(speaker);
+        assert!(weak.upgrade().is_none());
+    }
+}
+
+/// Session-owned PC ring and WAV capture; absent from firmware builds.
+#[cfg(feature = "host-audio")]
+pub mod host;

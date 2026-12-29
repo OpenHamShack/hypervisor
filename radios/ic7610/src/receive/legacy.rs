@@ -15,6 +15,9 @@ pub const MAILBOX_BYTES: usize = 0x10000;
 pub struct Speaker {
     #[cfg_attr(feature = "snapshot", snapshot(binding))]
     sink: Option<&'static dyn hv_core::pcm::PcmSink>,
+    #[cfg(feature = "pchost")]
+    #[cfg_attr(feature = "snapshot", snapshot(binding))]
+    owned_sink: Option<std::sync::Arc<dyn hv_core::pcm::PcmSink + Send>>,
     previous: i16,
     rate: u32,
 }
@@ -22,18 +25,31 @@ impl Speaker {
     pub const fn new() -> Self {
         Self {
             sink: None,
+            #[cfg(feature = "pchost")]
+            owned_sink: None,
             previous: 0,
             rate: 0,
         }
+    }
+    #[cfg(feature = "pchost")]
+    pub fn set_host_speaker(&mut self, sink: std::sync::Arc<dyn hv_core::pcm::PcmSink + Send>) {
+        self.owned_sink = Some(sink);
+    }
+    fn has_speaker(&self) -> bool {
+        #[cfg(feature = "pchost")]
+        if self.owned_sink.is_some() { return true; }
+        self.sink.is_some()
     }
     pub fn set_sink(&mut self, sink: &'static dyn hv_core::pcm::PcmSink) {
         self.sink = Some(sink);
     }
     pub fn listening(&self) -> bool {
-        self.sink.is_some()
+        self.has_speaker()
     }
     /// Already mixed, gated and gained by the caller; mono signed 48 kHz.
     pub fn pcm(&mut self, pcm: &[i16]) {
+        #[cfg(feature = "pchost")]
+        if let Some(sink) = &self.owned_sink { sink.push(pcm); }
         if let Some(sink) = self.sink {
             sink.push(pcm);
         }

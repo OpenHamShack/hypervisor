@@ -1,7 +1,7 @@
 //! Bounded, reproducible mutation fuzzing. No sockets, devices or global
 //! command execution: even accepted crash/boot/RF-like text is only parsed.
 use bcm2710_net::ctl::{self, Cmd, Which};
-#[path = "../../../tools/test_support/prng.rs"]
+#[path = "support/prng.rs"]
 mod prng;
 
 fn exercise(bytes: &[u8]) {

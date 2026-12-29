@@ -58,6 +58,10 @@ impl Audio {
     pub fn set_speaker(&mut self, sink: &'static dyn PcmSink) {
         self.speaker.set_sink(sink);
     }
+    #[cfg(feature = "pchost")]
+    pub fn set_host_speaker(&mut self, sink: std::sync::Arc<dyn PcmSink + Send>) {
+        self.speaker.set_owned_sink(sink);
+    }
     pub fn set_stream(&mut self, sink: &'static dyn PcmSink) {
         self.speaker.set_stream(sink, 1);
     }

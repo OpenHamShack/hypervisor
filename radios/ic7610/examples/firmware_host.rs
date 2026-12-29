@@ -1,4 +1,4 @@
-//! Host-only bridge: Unicorn executes instructions; the production Rust
+//! Host-only bridge: a PC CPU engine executes instructions; the production Rust
 //! Board handles every device access and DMA against the same memory.
 use hv_core::mmio::{Ctx, GuestMem};
 use ic7610::board::Board;
@@ -52,8 +52,13 @@ impl GuestMem for Memory {
         Ok(())
     }
 }
-struct Host {
+pub(crate) struct Host {
     board: Board,
+    mmio_capture: bool,
+    mmio_tail: VecDeque<(u64, bool, u32, u8, u32)>,
+    front_first: Vec<(u64, bool, u32, u8, u32)>,
+    front_tail: VecDeque<(u64, bool, u32, u8, u32)>,
+    front_accesses: u64,
     mem: Memory,
     fpctl: Fpctl,
     replies: VecDeque<String>,
@@ -124,11 +129,16 @@ fn configured_board(image: &[u8], speaker: &'static hv_core::pcm::Ring<65536>) -
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn model_new(ram: *mut u8, flash: *mut u8, ext: *mut u8) -> *mut Host {
+pub(crate) extern "C" fn model_new(ram: *mut u8, flash: *mut u8, ext: *mut u8) -> *mut Host {
     let speaker = Box::leak(Box::new(hv_core::pcm::Ring::new()));
     let board = configured_board(&[], speaker);
     Box::into_raw(Box::new(Host {
         board,
+        mmio_capture: std::env::var_os("ICOM7610_MMIO_CAPTURE").is_some(),
+        mmio_tail: VecDeque::with_capacity(128),
+        front_first: Vec::with_capacity(128),
+        front_tail: VecDeque::with_capacity(128),
+        front_accesses: 0,
         sd: None,
         speaker,
         fpctl: Fpctl::receive_only(),
@@ -144,7 +154,7 @@ extern "C" fn model_new(ram: *mut u8, flash: *mut u8, ext: *mut u8) -> *mut Host
     }))
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_free(h: *mut Host) {
+pub(crate) unsafe extern "C" fn model_free(h: *mut Host) {
     unsafe { drop(Box::from_raw(h)) };
 }
 
@@ -161,20 +171,51 @@ unsafe extern "C" fn model_scope_trace(h: *mut Host, out: *mut u64) {
     unsafe { core::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) };
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_read(h: *mut Host, ns: u64, addr: u32, size: u8) -> u32 {
+pub(crate) unsafe extern "C" fn model_read(h: *mut Host, ns: u64, addr: u32, size: u8) -> u32 {
     let h = unsafe { &mut *h };
-    h.board
+    let value = h.board
         .read(&Ctx { now_ns: ns }, addr, size, &mut h.mem)
-        .map_or(0, |r| r.0)
+        .map_or(0, |r| r.0);
+    h.capture_mmio(ns, false, addr, size, value);
+    value
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_write(h: *mut Host, ns: u64, addr: u32, size: u8, value: u32) {
+pub(crate) unsafe extern "C" fn model_write(h: *mut Host, ns: u64, addr: u32, size: u8, value: u32) {
     let h = unsafe { &mut *h };
+    h.capture_mmio(ns, true, addr, size, value);
     h.board
         .write(&Ctx { now_ns: ns }, addr, size, value, &mut h.mem);
 }
+// Passive host evidence, enabled explicitly; never changes guest state.
+impl Host {
+    fn capture_mmio(&mut self, ns: u64, write: bool, addr: u32, size: u8, value: u32) {
+        if !self.mmio_capture { return; }
+        let event = (ns, write, addr, size, value);
+        if self.mmio_tail.len() == 128 { self.mmio_tail.pop_front(); }
+        self.mmio_tail.push_back(event);
+        let base = 0xe800_b800; // RZ/A1 SCI registers used by the Front link
+        if (base..base + 8).contains(&addr) {
+            self.front_accesses += 1;
+            if self.front_first.len() < 128 { self.front_first.push(event); }
+            if self.front_tail.len() == 128 { self.front_tail.pop_front(); }
+            self.front_tail.push_back(event);
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_tick(h: *mut Host, ns: u64) -> bool {
+unsafe extern "C" fn model_diagnostics(h: *mut Host, path: *const u8, len: usize) -> bool {
+    let h = unsafe { &*h };
+    let Ok(path) = std::str::from_utf8(unsafe { slice::from_raw_parts(path, len) }) else { return false };
+    // Tuples contain only integers/bools; Rust Debug is valid JSON for these arrays.
+    let text = format!("{{\"event_fields\":[\"ns\",\"write\",\"addr\",\"size\",\"value\"],\"front_configured\":{},\"front_accesses\":{},\"last_mmio\":{:?},\"front_first\":{:?},\"front_tail\":{:?}}}\n",
+        h.board.front_panel_configured(), h.front_accesses, h.mmio_tail, h.front_first, h.front_tail)
+        .replace('(', "[").replace(')', "]");
+    std::fs::write(path, text).is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn model_tick(h: *mut Host, ns: u64) -> bool {
     let h = unsafe { &mut *h };
     h.fpctl.step(ns, &mut h.board.panel(), &mut |r| h.replies.push_back(r.to_owned()));
     h.board.apply_lines(&Ctx { now_ns: ns }, &mut h.mem);
@@ -203,11 +244,11 @@ unsafe extern "C" fn model_reply(h: *mut Host, out: *mut u8, capacity: usize) ->
     n as i32
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_next(h: *mut Host) -> u64 {
+pub(crate) unsafe extern "C" fn model_next(h: *mut Host) -> u64 {
     unsafe { &mut *h }.board.next_event_ns().unwrap_or(u64::MAX)
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_power(h: *mut Host, ns: u64, down: bool) {
+pub(crate) unsafe extern "C" fn model_power(h: *mut Host, ns: u64, down: bool) {
     let h = unsafe { &mut *h };
     h.board.parts.power = down;
     h.board.apply_lines(&Ctx { now_ns: ns }, &mut h.mem);
@@ -231,12 +272,12 @@ unsafe extern "C" fn model_stat(h: *mut Host, which: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_irq(h: *mut Host) -> bool {
+pub(crate) unsafe extern "C" fn model_irq(h: *mut Host) -> bool {
     unsafe { &mut *h }.board.irq_line()
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_shared(h: *mut Host, cs2: *mut u8, high: *mut u8, display: bool) {
+pub(crate) unsafe extern "C" fn model_shared(h: *mut Host, cs2: *mut u8, high: *mut u8, display: bool) {
     let h = unsafe { &mut *h };
     h.mem.cs2 = cs2;
     h.mem.high = high;
@@ -322,7 +363,7 @@ unsafe extern "C" fn model_composite_pi(h: *mut Host, out: *mut u16, len: usize)
 
 #[cfg(feature = "dual")]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_composite(h: *mut Host, out: *mut u16, len: usize) -> bool {
+pub(crate) unsafe extern "C" fn model_composite(h: *mut Host, out: *mut u16, len: usize) -> bool {
     use gfx3d::{compose, texel::{Lt, Utiles}};
     if len != 800 * 480 { return false; }
     let h = unsafe { &mut *h };
@@ -364,7 +405,7 @@ unsafe extern "C" fn model_eeprom(h: *mut Host, out: *mut u8, len: usize) -> usi
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_restore(h: *mut Host, data: *const u8, len: usize) {
+pub(crate) unsafe extern "C" fn model_restore(h: *mut Host, data: *const u8, len: usize) {
     let h = unsafe { &mut *h };
     h.board = configured_board(unsafe { slice::from_raw_parts(data, len) }, h.speaker);
     if let Some(card) = h.sd.as_mut() {
@@ -401,6 +442,6 @@ unsafe extern "C" fn model_load_devices(h: *mut Host, data: *const u8, len: usiz
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn model_speaker(h: *mut Host, out: *mut i16, len: usize) -> usize {
+pub(crate) unsafe extern "C" fn model_speaker(h: *mut Host, out: *mut i16, len: usize) -> usize {
     unsafe { &mut *h }.speaker.pop(unsafe { slice::from_raw_parts_mut(out, len) })
 }

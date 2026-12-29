@@ -1,6 +1,6 @@
 name: release
 
-# Build the desktop app for Linux and Windows and attach the binaries to a
+# Build the desktop app and the PC emulator for Linux and Windows and attach the binaries to a
 # GitHub Release. Runs when a vX.Y.Z tag is pushed; can also be dispatched by
 # hand against an existing tag. Each runner builds natively for its own host.
 #
@@ -58,20 +58,34 @@ jobs:
         working-directory: desktop
         run: cargo build --release --locked -p icom-hv-desktop
 
+      # The PC emulator (apps/emulator) is a member of the root workspace,
+      # not desktop/'s. Building only its package keeps the bare-metal hv/
+      # and host/ crates out of the host build.
+      - name: Build the PC emulator
+        run: cargo build --release --locked -p emulator
+
       - name: Package
         shell: bash
         run: |
           set -eu
           tag="${{ github.event.inputs.tag || github.ref_name }}"
           name="OpenHamShack-hypervisor-${tag}-${{ matrix.target }}"
-          mkdir -p dist
+          emu="OpenHamShack-emulator-${tag}-${{ matrix.target }}"
+          mkdir -p dist emu
+          cp apps/emulator/README.md emu/EMULATOR.md
+          cp README.md LICENSE ATTRIBUTION.md DISCLAIMER.md emu/
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp desktop/target/release/icom-hv-desktop.exe icom-hv-desktop.exe
             7z a "dist/${name}.zip" icom-hv-desktop.exe README.md LICENSE ATTRIBUTION.md DISCLAIMER.md
+            cp target/release/ohs-emulator.exe emu/
+            (cd emu && 7z a "../dist/${emu}.zip" .)
           else
             cp desktop/target/release/icom-hv-desktop icom-hv-desktop
             chmod +x icom-hv-desktop
             tar czf "dist/${name}.tar.gz" icom-hv-desktop README.md LICENSE ATTRIBUTION.md DISCLAIMER.md
+            cp target/release/ohs-emulator emu/
+            chmod +x emu/ohs-emulator
+            tar czf "dist/${emu}.tar.gz" -C emu .
           fi
 
       - uses: actions/upload-artifact@v4
