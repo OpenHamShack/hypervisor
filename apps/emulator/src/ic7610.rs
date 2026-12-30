@@ -31,6 +31,7 @@ use ic7610::pchost;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::pace::{self, Speed};
@@ -494,8 +495,7 @@ fn run_loop<O>(
 ) -> Result<(), String> {
     let mut speaker = crate::worker::Speaker::new(open_output);
     let mut instruction_ns = speed.instruction_ns(crate::radio::Model::Ic7610);
-    let mut main_runner = Runner::new(instruction_ns);
-    let mut sub_runner = Runner::new(instruction_ns);
+    let mut cpus = Cpus { main: Runner::new(instruction_ns), sub: Runner::new(instruction_ns), sub_time: Duration::ZERO };
     shared.running.store(true, Ordering::Relaxed);
     let mut epoch = (Instant::now(), 0u64);
     let mut window = (Instant::now(), 0u64);
@@ -504,24 +504,8 @@ fn run_loop<O>(
     // behaves the same way for every radio. It is only the cadence at
     // which this loop drains input, refreshes the shared pixel buffer and
     // reports RTF - it is not the interleave step between Main and SUB
-    // below (see STEP_QUANTUM_NS).
+    // (Cpus::run's STEP_QUANTUM_NS) nor the Front CPU's window.
     const SLICE_NS: u64 = 16_000_000;
-    // The actual per-CPU step_cooperative quantum: how far ahead of the
-    // other CPU either one is allowed to run before they both get a
-    // chance to react to what the other just did through CS2. Matches
-    // `radios/ic7610/examples/pc_run.rs`'s own default `--quantum-ns`
-    // (and that harness's `pc_run` rejects anything over 1_000_000 as
-    // invalid). Using SLICE_NS (16 ms, ~8,000,000 instructions at the
-    // qualified 2 ns clock) here instead - as an earlier version of this
-    // loop did - let Main or SUB run an entire slice unanswered: the
-    // display handoff never got a chance to run the same disciplined
-    // back-and-forth pc_run (and this radio's own firmware) depend on,
-    // so SUB painted once early and then never completed another
-    // handshake, leaving the splash/first frame on screen forever. Kept
-    // separate from SLICE_NS rather than shrinking SLICE_NS itself,
-    // since SLICE_NS's cadence is shared with every other radio's worker
-    // loop and unrelated to this one's two-CPU handshake.
-    const STEP_QUANTUM_NS: u64 = 4_000;
     let mut ns = 0u64;
     let mut scheduled = crate::worker::Scheduled::default();
     let switch_on = crate::worker::SwitchOn::new(crate::radio::Model::Ic7610);
@@ -530,96 +514,358 @@ fn run_loop<O>(
         hub.begin_session();
     }
     let receiver = shared.receiver.lock().unwrap().clone();
+    // The parts that may run beside Main and SUB (notes/pc-rtf.md,
+    // "Several cores"). The display compositor (over a quarter of the
+    // time) gets the first spare thread and the Front CPU (about a third)
+    // one only once there are four, although the Front CPU costs more: the compositor never
+    // holds the radio up - starved, it only paints less often - where the
+    // Front CPU runs in lockstep, every window needing both its thread and
+    // the worker on a core at once. On two or three cores also busy with
+    // the window, the GPU driver and anything else, that lockstep made the
+    // Front CPU lane slower than no lane at all (pinned to three cores of a
+    // test host, 0.44-0.72x with it against 0.87-1.06x without), so it waits
+    // for a fourth thread, leaving one for everything else.
+    let plan = crate::lanes::Plan::choose();
+    let front_lane = plan.lane(3).then(|| {
+        crate::lanes::Lane::spawn("IC-7610 Front CPU", |cpu: &mut ic7610::frontcpu::FrontCpu, until| {
+            cpu.run_until(until);
+            Ok(())
+        })
+    });
 
-    loop {
+    let frames = (Mutex::new(Frames { spare: Some(Box::default()), ..Frames::default() }), Condvar::new());
+    let mut profile = Profile::new(&plan);
+    std::thread::scope(|scope| {
+        let mut lcd = Lcd::new(plan.lane(1).then(|| Compositor::start(scope, &frames, shared)));
         loop {
-            let got = input.try_recv().map(|i| {
-                switch_on.seen(&i, &shared.switch_on);
-                scheduled.apply(ns, i, loaded)
-            });
-            match got {
-                Ok(None) => {}
-                Ok(Some(Input::Stop)) | Err(TryRecvError::Disconnected) => return Ok(()),
-                Ok(Some(Input::SetSpeed(s))) => {
-                    speed = s;
-                    shared.audio.lock().unwrap().set_speed(s);
-                    epoch = (Instant::now(), ns);
-                    instruction_ns = speed.instruction_ns(crate::radio::Model::Ic7610);
-                    main_runner.clock.instruction_ns = instruction_ns;
-                    sub_runner.clock.instruction_ns = instruction_ns;
+            loop {
+                let got = input.try_recv().map(|i| {
+                    switch_on.seen(&i, &shared.switch_on);
+                    scheduled.apply(ns, i, loaded)
+                });
+                match got {
+                    Ok(None) => {}
+                    Ok(Some(Input::Stop)) | Err(TryRecvError::Disconnected) => return Ok(()),
+                    Ok(Some(Input::SetSpeed(s))) => {
+                        speed = s;
+                        shared.audio.lock().unwrap().set_speed(s);
+                        epoch = (Instant::now(), ns);
+                        instruction_ns = speed.instruction_ns(crate::radio::Model::Ic7610);
+                        cpus.main.clock.instruction_ns = instruction_ns;
+                        cpus.sub.clock.instruction_ns = instruction_ns;
+                    }
+                    Ok(Some(_)) => {}
+                    Err(TryRecvError::Empty) => break,
                 }
-                Ok(Some(_)) => {}
-                Err(TryRecvError::Empty) => break,
+            }
+            switch_on.check(ns, &shared.switch_on, &mut scheduled, loaded);
+            scheduled.due(ns, loaded);
+            speaker.device(shared);
+
+            let target = ns + SLICE_NS;
+            while ns < target {
+                let end = (ns + FRONT_WINDOW_NS).min(target);
+                // The Front CPU runs this window beside Main and SUB, on
+                // its lane if it has one, else after them on this thread:
+                // the same window either way, so the same run.
+                let front = pchost::lend_front(&mut loaded.main.host, ns);
+                let (sent, local) = match (front, &front_lane) {
+                    (Some(cpu), Some(lane)) => {
+                        lane.send(cpu, end);
+                        (true, None)
+                    }
+                    (front, _) => (false, front),
+                };
+                let t = Instant::now();
+                let ran = cpus.run(loaded, config, ns, end);
+                profile.main_sub += t.elapsed();
+                let t = Instant::now();
+                let back = match (sent, local) {
+                    (true, _) => front_lane.as_ref().map(|lane| lane.wait().0),
+                    (false, Some(mut cpu)) => {
+                        cpu.run_until(end);
+                        Some(cpu)
+                    }
+                    (false, None) => None,
+                };
+                profile.front_here += t.elapsed();
+                if let Some(cpu) = back {
+                    pchost::take_back_front(&mut loaded.main.host, cpu, end);
+                }
+                ran?;
+                ns = end;
+            }
+
+            // Once per slice, as worker::run_loop: Main's UARTs, between quanta.
+            let t = Instant::now();
+            if let Some(hub) = &hub {
+                hub.service(loaded, ns);
+            }
+            if let Some(receiver) = &receiver {
+                receiver.service(crate::radio::Model::Ic7610, loaded, hub.as_deref(), ns);
+            }
+            speaker.drain(shared, |out| pchost::pcm(&mut loaded.main.host, out));
+            profile.services += t.elapsed();
+            shared.guest_ns.store(ns, Ordering::Relaxed);
+            if window.0.elapsed() >= Duration::from_secs(2) {
+                let wall = window.0.elapsed().as_secs_f64();
+                let rtf = (ns - window.1) as f64 / 1e9 / wall;
+                shared.rtf_millis.store((rtf * 1000.0) as u64, Ordering::Relaxed);
+                window = (Instant::now(), ns);
+            }
+            let t = Instant::now();
+            lcd.frame(loaded, shared);
+            profile.display_here += t.elapsed();
+            profile.sub += std::mem::take(&mut cpus.sub_time);
+            profile.report(ns, front_lane.as_ref().map(|l| l.busy()), frames.0.lock().unwrap().busy);
+            *shared.panel.lock().unwrap() = crate::worker::PanelState::read(loaded, ic7610::fpctl::TABLES.pots.len());
+            wake();
+            if let Some(keeper) = keeper.as_mut().filter(|k| k.due()) {
+                keeper.offer(loaded.eeprom())?;
+            }
+
+            if speed.paced() {
+                std::thread::sleep(
+                    pace::sleep_for(ns - epoch.1, epoch.0.elapsed().as_nanos() as u64)
+                        .min(Duration::from_millis(16)),
+                );
             }
         }
-        switch_on.check(ns, &shared.switch_on, &mut scheduled, loaded);
-        scheduled.due(ns, loaded);
-        speaker.device(shared);
+    })
+}
 
-        let target = ns + SLICE_NS;
-        while ns < target {
-            let quantum = STEP_QUANTUM_NS.min(target - ns);
+/// `OHS_EMU_PROFILE` set: where the run's wall time goes, by part, on
+/// stderr every ten guest seconds. The figures notes/pc-rtf.md's
+/// "Several cores" split the radio by came from this; it costs two clock
+/// reads a window, so it is always counted and only printed when asked.
+struct Profile {
+    print: bool,
+    threads: usize,
+    since: (Instant, u64),
+    /// Main and SUB (with Main's Board: FPGA, receive link, UARTs), and
+    /// SUB's share of that.
+    main_sub: Duration,
+    sub: Duration,
+    /// The Front CPU run here, or waiting here for its lane.
+    front_here: Duration,
+    /// Hub, receiver and speaker, once a slice.
+    services: Duration,
+    /// Compositing here, or copying the planes for the display thread.
+    display_here: Duration,
+    /// The lanes' own running totals at the last report.
+    lanes_seen: (Duration, Duration),
+}
+
+impl Profile {
+    fn new(plan: &crate::lanes::Plan) -> Self {
+        Self {
+            print: std::env::var_os("OHS_EMU_PROFILE").is_some(),
+            threads: plan.threads,
+            since: (Instant::now(), 0),
+            main_sub: Duration::ZERO,
+            sub: Duration::ZERO,
+            front_here: Duration::ZERO,
+            services: Duration::ZERO,
+            display_here: Duration::ZERO,
+            lanes_seen: (Duration::ZERO, Duration::ZERO),
+        }
+    }
+    fn report(&mut self, ns: u64, front_lane: Option<Duration>, display_lane: Duration) {
+        if !self.print || ns < self.since.1 + 10_000_000_000 {
+            return;
+        }
+        let s = |d: Duration| d.as_secs_f64();
+        let wall = s(self.since.0.elapsed());
+        let guest = (ns - self.since.1) as f64 / 1e9;
+        eprintln!(
+            "profile: {guest:.1} guest s in {wall:.1} wall s ({:.2}x), {} threads; worker: Main+SUB {:.1} s (SUB {:.1} s), Front {} {:.1} s, \
+             services {:.1} s, display {:.1} s; Front lane {:.1} s; display thread {:.1} s",
+            guest / wall,
+            self.threads,
+            s(self.main_sub),
+            s(self.sub),
+            if front_lane.is_some() { "wait" } else { "run" },
+            s(self.front_here),
+            s(self.services),
+            s(self.display_here),
+            s(front_lane.unwrap_or_default() - self.lanes_seen.0),
+            s(display_lane - self.lanes_seen.1),
+        );
+        *self = Self {
+            lanes_seen: (front_lane.unwrap_or_default(), display_lane),
+            since: (Instant::now(), ns),
+            ..Self::new(&crate::lanes::Plan { threads: self.threads })
+        };
+    }
+}
+
+/// The Front CPU's window: how long it runs on its own before it and Main
+/// exchange what crossed the wire between them (`frontcpu::Link`). Under
+/// the link's byte time (260 us at 38,400 bit/s), so a byte from Main is
+/// never late; long enough that the hand-over, a few hundred host
+/// nanoseconds, is lost in the work either side does meanwhile.
+const FRONT_WINDOW_NS: u64 = 100_000;
+
+/// Main's and SUB's run loops, stepped in turn as their own pc_run does.
+struct Cpus {
+    main: Runner,
+    sub: Runner,
+    /// Wall time in SUB's turns, for `OHS_EMU_PROFILE`.
+    sub_time: Duration,
+}
+
+impl Cpus {
+    /// Both CPUs from `ns` to `end`, in small turns.
+    fn run(&mut self, loaded: &mut Loaded, config: &Config, mut ns: u64, end: u64) -> Result<(), String> {
+        // How far ahead of the other CPU either one may run before both
+        // get a chance to react to what the other just did through CS2.
+        // Matches `radios/ic7610/examples/pc_run.rs`'s own default
+        // `--quantum-ns` (and that harness's `pc_run` rejects anything
+        // over 1_000_000 as invalid). Using a 16 ms slice (~8,000,000
+        // instructions at the qualified 2 ns clock) here instead - as an
+        // earlier version of this loop did - let Main or SUB run an
+        // entire slice unanswered: the display handoff never got a chance
+        // to run the same disciplined back-and-forth pc_run (and this
+        // radio's own firmware) depend on, so SUB painted once early and
+        // then never completed another handshake, leaving the splash/
+        // first frame on screen forever.
+        const STEP_QUANTUM_NS: u64 = 4_000;
+        while ns < end {
+            let quantum = STEP_QUANTUM_NS.min(end - ns);
             // As `radios/ic7610/examples/paired/mod.rs`'s `Peer::step`
             // does: fire this CPU's due board events at the shared time
             // before stepping it, and pull its own clock forward to that
             // time first - it may have been parked behind while its peer
             // ran, and `advance` can jump `ns` straight to a deadline.
             loaded.main.tick(ns);
-            main_runner.clock.ns = main_runner.clock.ns.max(ns);
-            let (_, main_waiting) = main_runner
+            self.main.clock.ns = self.main.clock.ns.max(ns);
+            let (_, main_waiting) = self
+                .main
                 .step_cooperative(&mut loaded.main_cpu, &mut loaded.main, quantum)
                 .map_err(|e| format!("Main: {e}"))?;
-            let main_parked =
-                main_waiting && loaded.main_cpu.pc() == config.main_idle.unwrap_or(u32::MAX);
+            let main_parked = main_waiting && loaded.main_cpu.pc() == config.main_idle.unwrap_or(u32::MAX);
 
+            let t = Instant::now();
             loaded.sub.tick(ns);
-            sub_runner.clock.ns = sub_runner.clock.ns.max(ns);
-            let (_, sub_waiting) = sub_runner
+            self.sub.clock.ns = self.sub.clock.ns.max(ns);
+            let (_, sub_waiting) = self
+                .sub
                 .step_cooperative(&mut loaded.sub_cpu, &mut loaded.sub, quantum)
                 .map_err(|e| format!("SUB: {e}"))?;
-            let sub_parked =
-                sub_waiting && loaded.sub_cpu.pc() == config.sub_idle.unwrap_or(u32::MAX);
+            self.sub_time += t.elapsed();
+            let sub_parked = sub_waiting && loaded.sub_cpu.pc() == config.sub_idle.unwrap_or(u32::MAX);
 
             ns = advance(
                 ns,
                 quantum,
-                [main_runner.clock.ns, sub_runner.clock.ns],
+                [self.main.clock.ns, self.sub.clock.ns],
                 [main_parked, sub_parked],
                 &[loaded.main.next_event_ns(), loaded.sub.next_event_ns()],
-                target,
+                end,
             );
         }
+        Ok(())
+    }
+}
 
-        // Once per slice, as worker::run_loop: Main's UARTs, between quanta.
-        if let Some(hub) = &hub {
-            hub.service(loaded, ns);
+/// SUB's display, composited for the window once a slice. Compositing
+/// the 800 x 480 plane stack took over a quarter of the worker thread's
+/// time, so with a core to spare it happens on a thread of its own from a
+/// copy of the planes (`Compositor`); without one, here, but no more often
+/// than a screen could show it.
+struct Lcd<'s> {
+    compositor: Option<Compositor<'s>>,
+    last: Option<Instant>,
+}
+
+impl<'s> Lcd<'s> {
+    fn new(compositor: Option<Compositor<'s>>) -> Self {
+        Self { compositor, last: None }
+    }
+    /// At worker::LCD_EVERY, as the other radios: a frame here costs as
+    /// much as the guest work of a slice, and on its own thread it would
+    /// otherwise take most of a core that the Front CPU's lane could use.
+    fn frame(&mut self, loaded: &mut Loaded, shared: &Shared) {
+        if self.last.is_some_and(|t| t.elapsed() < crate::worker::LCD_EVERY) {
+            return;
         }
-        if let Some(receiver) = &receiver {
-            receiver.service(crate::radio::Model::Ic7610, loaded, hub.as_deref(), ns);
+        if let Some(compositor) = &self.compositor {
+            // Busy with the last one: try again next slice.
+            if compositor.offer(&mut loaded.sub.host) {
+                self.last = Some(Instant::now());
+            }
+            return;
         }
-        speaker.drain(shared, |out| pchost::pcm(&mut loaded.main.host, out));
-        shared.guest_ns.store(ns, Ordering::Relaxed);
-        if window.0.elapsed() >= Duration::from_secs(2) {
-            let wall = window.0.elapsed().as_secs_f64();
-            let rtf = (ns - window.1) as f64 / 1e9 / wall;
-            shared.rtf_millis.store((rtf * 1000.0) as u64, Ordering::Relaxed);
-            window = (Instant::now(), ns);
-        }
+        self.last = Some(Instant::now());
         if let Some(frame) = loaded.lcd_frame() {
             *shared.pixels.lock().unwrap() = Some(frame);
         }
-        *shared.panel.lock().unwrap() = crate::worker::PanelState::read(loaded, ic7610::fpctl::TABLES.pots.len());
-        wake();
-        if let Some(keeper) = keeper.as_mut().filter(|k| k.due()) {
-            keeper.offer(loaded.eeprom())?;
-        }
+    }
+}
 
-        if speed.paced() {
-            std::thread::sleep(
-                pace::sleep_for(ns - epoch.1, epoch.0.elapsed().as_nanos() as u64)
-                    .min(Duration::from_millis(16)),
-            );
-        }
+/// A thread that composites SUB's planes into the window's pixels while
+/// the CPUs run on. It holds at most one frame: the run loop copies the
+/// planes only when the last copy has been composited, so a slow host
+/// shows fewer frames rather than falling behind.
+struct Compositor<'s> {
+    state: &'s (Mutex<Frames>, Condvar),
+}
+
+#[derive(Default)]
+struct Frames {
+    /// Planes waiting to be composited.
+    job: Option<Box<pchost::Planes>>,
+    /// The buffer to copy the next frame into, when the thread is free.
+    spare: Option<Box<pchost::Planes>>,
+    quit: bool,
+    /// Wall time spent compositing, for `OHS_EMU_PROFILE`.
+    busy: Duration,
+}
+
+impl<'s> Compositor<'s> {
+    fn start<'e>(scope: &'s std::thread::Scope<'s, 'e>, state: &'s (Mutex<Frames>, Condvar), shared: &'s Shared) -> Self {
+        std::thread::Builder::new()
+            .name("IC-7610 display".into())
+            .spawn_scoped(scope, move || {
+                let (lock, cv) = state;
+                loop {
+                    let planes = {
+                        let mut frames = cv.wait_while(lock.lock().unwrap(), |f| f.job.is_none() && !f.quit).unwrap();
+                        if frames.quit {
+                            return;
+                        }
+                        frames.job.take().unwrap()
+                    };
+                    let start = Instant::now();
+                    if let Some(pixels) = pchost::compose_planes(&planes) {
+                        let frame = crate::lcd::rgb565_opaque_to_rgba(&pixels, (pchost::LCD_WIDTH, pchost::LCD_HEIGHT));
+                        *shared.pixels.lock().unwrap() = Some(frame);
+                    }
+                    let mut frames = lock.lock().unwrap();
+                    frames.spare = Some(planes);
+                    frames.busy += start.elapsed();
+                }
+            })
+            .expect("could not start the display thread");
+        Self { state }
+    }
+    /// Copy SUB's planes for the thread if it is free.
+    /// Whether the thread was free to take this frame.
+    fn offer(&self, sub: &mut pchost::Host) -> bool {
+        let (lock, cv) = self.state;
+        let Some(mut planes) = lock.lock().unwrap().spare.take() else { return false };
+        pchost::copy_planes(sub, &mut planes);
+        lock.lock().unwrap().job = Some(planes);
+        cv.notify_one();
+        true
+    }
+}
+
+impl Drop for Compositor<'_> {
+    fn drop(&mut self) {
+        let (lock, cv) = self.state;
+        lock.lock().unwrap().quit = true;
+        cv.notify_one();
     }
 }
 

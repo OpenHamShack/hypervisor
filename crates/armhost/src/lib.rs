@@ -29,6 +29,19 @@ pub trait Machine {
     /// so an engine need not read them back. None (the default) means take
     /// `read`. A timer's count polled in a busy-wait is the case for it.
     fn read_quiet(&mut self, _now_ns: u64, _addr: u32, _size: u8) -> Option<u32> { None }
+    /// The value `read` would give, for a read the machine knows can move
+    /// the IRQ line but nothing else: not the next event, memory or a
+    /// fault, so an engine reads back only the line. None (the default)
+    /// means take `read`. The interrupt controller's own registers are the
+    /// case for it: acknowledging an interrupt (GIC IAR) drops the line,
+    /// and no device's schedule follows the controller. They are a quarter
+    /// to a third of every device access the radios make, and the next
+    /// event, which is the minimum over every part's deadline, is the
+    /// costly half of reading both back.
+    fn read_irq_only(&mut self, _now_ns: u64, _addr: u32, _size: u8) -> Option<u32> { None }
+    /// `read_irq_only`'s write (a priority mask or end of interrupt):
+    /// true if it was taken, false (the default) to take `write`.
+    fn write_irq_only(&mut self, _now_ns: u64, _addr: u32, _size: u8, _value: u32) -> bool { false }
     /// Run every board event due at `now_ns`.
     fn tick(&mut self, now_ns: u64);
     fn irq_line(&self) -> bool;

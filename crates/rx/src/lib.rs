@@ -224,6 +224,10 @@ pub struct Cpu<const CACHE: usize = 1024> {
     core: Core,
     cache: [Entry; CACHE],
     epoch: u64,
+    /// First and last byte (inclusive) of every instruction decoded into
+    /// the cache since it was last flushed; `cached.0 > cached.1` when
+    /// none. A write outside it cannot make a cached decode stale.
+    cached: (u64, u64),
     code: [CodeRange; 4],
 }
 impl<const CACHE: usize> Default for Cpu<CACHE> {
@@ -257,6 +261,7 @@ impl<const CACHE: usize> Cpu<CACHE> {
             core,
             cache: [Entry::EMPTY; CACHE],
             epoch: 1,
+            cached: (u64::MAX, 0),
             code: [
                 CodeRange {
                     start: 0,
@@ -350,6 +355,7 @@ impl<const CACHE: usize> Cpu<CACHE> {
         self.flush_cache();
     }
     pub fn flush_cache(&mut self) {
+        self.cached = (u64::MAX, 0);
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
             self.cache.fill(Entry::EMPTY);
@@ -358,8 +364,21 @@ impl<const CACHE: usize> Cpu<CACHE> {
     }
     /// Must also be called for DMA, debugger, ROM replacement and board writes.
     /// Conservatively invalidates all entries, in O(1), on code overlap.
+    ///
+    /// Only a write that could touch something actually decoded counts:
+    /// a chip whose RAM is a code range (the RX210 Front CPU's is) but
+    /// whose program runs from ROM would otherwise flush the whole cache
+    /// on every stack push, and re-decode its hot loop after each one -
+    /// that was an eighth of the 7610 Front CPU's run time.
     pub fn invalidate(&mut self, addr: u32, bytes: u32) {
         if bytes == 0 {
+            return;
+        }
+        let (lo, hi) = self.cached;
+        let last = addr as u64 + bytes as u64 - 1;
+        // A write that wraps past the top of the address space is treated
+        // as reaching everything, as it was before this check.
+        if last <= u32::MAX as u64 && (last < lo || addr as u64 > hi) {
             return;
         }
         let end = addr.wrapping_add(bytes - 1);
@@ -469,6 +488,11 @@ impl<const CACHE: usize> Cpu<CACHE> {
                     epoch: self.epoch,
                     instruction: inst,
                 };
+                let last = pc as u64 + (inst.len as u64).max(1) - 1;
+                // One that runs off the top of the address space wraps to
+                // address 0, so the span then starts there.
+                let first = if last > u32::MAX as u64 { 0 } else { pc as u64 };
+                self.cached = (self.cached.0.min(first), self.cached.1.max(last));
                 inst
             };
             let (cycles, event) = self.execute(bus, inst);

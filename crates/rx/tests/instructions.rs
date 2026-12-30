@@ -650,6 +650,29 @@ fn self_modifying_and_external_code_invalidation() {
     cpu.step(&mut bus).unwrap();
     assert_eq!(cpu.r[1], 3);
 }
+/// The cache skips writes outside the code it has decoded, so the edges
+/// of that span matter: a write to the last byte of a cached instruction
+/// (here its immediate's top byte) must still be seen, after writes
+/// elsewhere in the same code range have been let through.
+#[test]
+fn a_write_to_the_last_byte_of_cached_code_is_seen() {
+    let (mut cpu, mut bus) = machine(&[0xfb, 0x12, 0x44, 0x33, 0x22, 0x11]);
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.r[1], 0x1122_3344);
+    for addr in [0xff, 0x106, 0x400] {
+        cpu.invalidate(addr, 1);
+    }
+    bus.program(0x105, &[0x55]);
+    cpu.invalidate(0x105, 1);
+    cpu.pc = 0x100;
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.r[1], 0x5522_3344);
+    bus.program(0x100, &[0x66, 0x21]);
+    cpu.invalidate(0xfe, 4);
+    cpu.pc = 0x100;
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.r[1], 2, "a write straddling the first byte");
+}
 #[test]
 fn emul_emulu_pair_and_accumulator_dsp() {
     let (mut cpu, mut bus) = machine(&[

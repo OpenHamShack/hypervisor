@@ -435,6 +435,22 @@ impl Board {
         self.soc.quiet_read(now_ns, addr, size)
     }
 
+    /// The GIC's registers, which `read` and `write` hand to the SoC
+    /// untouched (neither the DSP's RTD pin nor a UART), and the SoC
+    /// answers before anything else (`rza1::Soc::gic_read`): so they can
+    /// move the IRQ line and nothing else, `armhost::Machine::
+    /// read_irq_only`'s promise. None for any other address.
+    #[inline]
+    pub fn gic_read(&mut self, addr: u32, size: u8) -> Option<u32> {
+        rza1::Soc::gic_read(&mut self.soc.gic, addr, size).map(|r| r.0)
+    }
+
+    /// `gic_read`'s write: true if `addr` was the GIC's.
+    #[inline]
+    pub fn gic_write(&mut self, addr: u32, size: u8, value: u32) -> bool {
+        rza1::Soc::gic_write(&mut self.soc.gic, addr, size, value).is_some()
+    }
+
     pub fn write(&mut self, ctx: &Ctx, addr: u32, size: u8, value: u32, mem: &mut dyn GuestMem) -> Option<&'static str> {
         let r = self.soc.write(ctx, addr, size, value, mem, &mut self.parts);
         if addr.wrapping_sub(map::SCIF0_BASE) < SCIF_SPAN || addr.wrapping_sub(map::GPIO_BASE) < map::GPIO_SIZE {
@@ -450,8 +466,8 @@ impl Board {
     }
 
     pub fn next_event_ns(&self) -> Option<u64> {
-        [self.soc.next_event_ns(), self.parts.fp.next_event_ns(), self.parts.rtc.next_event_ns(),
-            self.serial[0].next_event_ns(), self.serial[1].next_event_ns(), self.parts.keyjack.next_event_ns()].into_iter().flatten().min()
+        rza1::earliest([self.soc.next_event_ns(), self.parts.fp.next_event_ns(), self.parts.rtc.next_event_ns(),
+            self.serial[0].next_event_ns(), self.serial[1].next_event_ns(), self.parts.keyjack.next_event_ns()])
     }
 
     pub fn irq_line(&self) -> bool {

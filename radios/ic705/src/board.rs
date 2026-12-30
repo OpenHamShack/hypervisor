@@ -490,6 +490,22 @@ impl Board {
         self.soc.quiet_read(now_ns, addr, size)
     }
 
+    /// The GIC's registers, which `read` and `write` hand to the SoC
+    /// untouched (none is a pin, a UART or an SPI port), and the SoC
+    /// answers before anything else (`rza1::Soc::gic_read`): so they can
+    /// move the IRQ line and nothing else, `armhost::Machine::
+    /// read_irq_only`'s promise. None for any other address.
+    #[inline]
+    pub fn gic_read(&mut self, addr: u32, size: u8) -> Option<u32> {
+        rza1::Soc::gic_read(&mut self.soc.gic, addr, size).map(|r| r.0)
+    }
+
+    /// `gic_read`'s write: true if `addr` was the GIC's.
+    #[inline]
+    pub fn gic_write(&mut self, addr: u32, size: u8, value: u32) -> bool {
+        rza1::Soc::gic_write(&mut self.soc.gic, addr, size, value).is_some()
+    }
+
     pub fn write(&mut self, ctx: &Ctx, addr: u32, size: u8, value: u32, mem: &mut dyn GuestMem) -> Option<&'static str> {
         if addr == SUB_SCR {
             self.log_sub(ctx.now_ns, b'S', value as u8);
@@ -525,7 +541,7 @@ impl Board {
         // SCACK's acknowledge does not wait for room on the wire.
         let scack = p.sub.ack_event_ns();
         let gps = p.gnss.next_event_ns(scif[GPS_SCIF].rx_backlog() == 0);
-        [
+        rza1::earliest([
             self.soc.next_event_ns(),
             sub,
             p.sub.ready_event_ns(now),
@@ -540,10 +556,7 @@ impl Board {
             p.wlan.next_event_ns(),
             p.enc.next_event_ns(),
             power,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        ])
     }
 
     pub fn irq_line(&self) -> bool {

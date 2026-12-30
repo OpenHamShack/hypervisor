@@ -515,12 +515,42 @@ mod tests {
 
 /// Main's end of the link to a Front CPU running its real program: bytes
 /// each way with the times they finish on the wire.
+///
+/// The Front CPU is usually stepped lazily, caught up to Main's time
+/// whenever Main touches the link. A host with cores to spare can instead
+/// *lend* it out (`lend`) and run it on another thread for a window of
+/// guest time while Main runs the same window, then hand it back
+/// (`take_back`) at the window's end. While it is out, this end only
+/// queues what Main does to it and serves Main from what it had already
+/// sent; the exchange happens at the hand-back, always at the same guest
+/// instants whichever thread ran it, so a run is the same run on one core
+/// or four. What that costs in fidelity is bounded by the wire itself:
+/// a byte from Main lands a whole byte time (260 us at 38,400 bit/s)
+/// after Main writes it, so as long as a window is shorter than that it
+/// still arrives at its exact instant; a byte from the Front CPU reaches
+/// Main at most one window late; and FPWS/FRES (power and reset, changed
+/// a few times a session) take effect at the window's end.
 pub struct Link {
-    pub cpu: FrontCpu,
+    /// `None` while lent out.
+    cpu: Option<Box<FrontCpu>>,
     to_main: VecDeque<(u64, u8)>,
     ran_to: u64,
     /// When the last byte from Main finishes on the wire.
     main_tx_end: u64,
+    /// What Main did to the Front CPU while it was lent out, in order.
+    pending: Vec<ToFront>,
+    /// The Front CPU's byte time as at its last hand-back, for Main's
+    /// bytes while it is out (its program sets the baud rate once, at
+    /// start-up, long before anything is lent).
+    byte_ns: u64,
+    /// The last FPWS/FRES levels Main asked for, so an unchanged pair (the
+    /// lines are re-read on every port write) queues nothing.
+    lines: Option<(bool, bool)>,
+}
+
+enum ToFront {
+    Byte(u64, u8),
+    Lines(u64, bool, bool),
 }
 
 /// The longest Main runs without the Front CPU catching up: under one
@@ -530,28 +560,82 @@ pub const QUANTUM_NS: u64 = 200_000;
 
 impl Link {
     pub fn new(program: &[u8]) -> Self {
+        let cpu = Box::new(FrontCpu::new(program));
         Self {
-            cpu: FrontCpu::new(program),
+            byte_ns: cpu.byte_ns(),
+            cpu: Some(cpu),
             to_main: VecDeque::new(),
             ran_to: 0,
             main_tx_end: 0,
+            pending: Vec::new(),
+            lines: None,
         }
     }
+    /// The Front CPU, which must not be lent out: panel calls and
+    /// read-backs belong between windows, when the host has it back.
+    pub fn cpu(&self) -> &FrontCpu {
+        self.cpu.as_deref().expect("the Front CPU is lent out")
+    }
+    pub fn cpu_mut(&mut self) -> &mut FrontCpu {
+        self.cpu.as_deref_mut().expect("the Front CPU is lent out")
+    }
+    pub fn lent(&self) -> bool {
+        self.cpu.is_none()
+    }
+    /// Hand the Front CPU, caught up to `now`, to a host that will run it
+    /// to the end of a window itself and then `take_back` it.
+    pub fn lend(&mut self, now: u64) -> Box<FrontCpu> {
+        self.run(now);
+        let cpu = self.cpu.take().expect("the Front CPU is already lent out");
+        self.byte_ns = cpu.byte_ns();
+        cpu
+    }
+    /// The Front CPU back, run to `at`: give it what Main sent meanwhile
+    /// and collect what it sent Main.
+    pub fn take_back(&mut self, mut cpu: Box<FrontCpu>, at: u64) {
+        assert!(self.cpu.is_none(), "the Front CPU was not lent out");
+        for m in self.pending.drain(..) {
+            // Never in the Front CPU's past: a byte lands at its own time
+            // (later than `at` unless a window outran the byte time), the
+            // lines at the window's end.
+            match m {
+                ToFront::Byte(t, b) => cpu.receive(t.max(at), b),
+                ToFront::Lines(t, powered, released) => cpu.lines(t.max(at), powered, released),
+            }
+        }
+        self.byte_ns = cpu.byte_ns();
+        self.cpu = Some(cpu);
+        self.ran_to = self.ran_to.max(at);
+        self.collect(at);
+    }
     /// Catch the Front CPU up to Main's `now` and collect what it sent.
+    /// Nothing to do while it is lent: it is being run elsewhere.
     pub fn run(&mut self, now: u64) {
         if now < self.ran_to {
             return;
         }
-        self.cpu.run_until(now);
+        let Some(cpu) = self.cpu.as_mut() else { return };
+        cpu.run_until(now);
         self.ran_to = now;
-        while let Some((t, b)) = self.cpu.take_tx(now) {
+        self.collect(now);
+    }
+    fn collect(&mut self, now: u64) {
+        let cpu = self.cpu.as_mut().expect("collect needs the Front CPU");
+        while let Some((t, b)) = cpu.take_tx(now) {
             self.to_main.push_back((t, b));
         }
     }
     /// Main's FPWS and FRES levels at `now` (FrontCpu::lines).
     pub fn lines(&mut self, now: u64, powered: bool, released: bool) {
-        self.run(now);
-        self.cpu.lines(now, powered, released);
+        if self.cpu.is_none() {
+            if self.lines != Some((powered, released)) {
+                self.pending.push(ToFront::Lines(now, powered, released));
+            }
+        } else {
+            self.run(now);
+            self.cpu_mut().lines(now, powered, released);
+        }
+        self.lines = Some((powered, released));
     }
     /// A byte Main finished writing to its transmit register at `now`.
     pub fn from_main(&mut self, now: u64, byte: u8) {
@@ -562,9 +646,13 @@ impl Link {
         // them as written overran the RX210's receiver and lost all but
         // the first byte of every frame: the touch calibration screen's
         // mode command never arrived and Main gave up on it.
-        let t = now.max(self.main_tx_end) + self.cpu.byte_ns();
+        let byte_ns = self.cpu.as_ref().map_or(self.byte_ns, |c| c.byte_ns());
+        let t = now.max(self.main_tx_end) + byte_ns;
         self.main_tx_end = t;
-        self.cpu.receive(t, byte);
+        match self.cpu.as_mut() {
+            Some(cpu) => cpu.receive(t, byte),
+            None => self.pending.push(ToFront::Byte(t, byte)),
+        }
     }
     /// The next byte for Main's receiver if it has arrived by `now`.
     pub fn to_main(&mut self, now: u64) -> Option<u8> {
@@ -572,13 +660,14 @@ impl Link {
         self.to_main.pop_front().map(|e| e.1)
     }
     /// When Main next needs to look: a byte arriving (if it can take one),
-    /// a scheduled panel change, or the catch-up quantum.
+    /// a scheduled panel change, or the catch-up quantum. While the Front
+    /// CPU is lent, only a byte already here: the rest happens at the
+    /// hand-back, which the host does at a window's end anyway.
     pub fn next_event_ns(&self, can_receive: bool) -> u64 {
-        let mut t = self.ran_to + QUANTUM_NS;
-        if can_receive && let Some(e) = self.to_main.front() {
-            t = t.min(e.0);
-        }
-        if let Some(e) = self.cpu.next_event_ns() {
+        let byte = self.to_main.front().filter(|_| can_receive).map_or(u64::MAX, |e| e.0);
+        let Some(cpu) = self.cpu.as_ref() else { return byte };
+        let mut t = byte.min(self.ran_to + QUANTUM_NS);
+        if let Some(e) = cpu.next_event_ns() {
             t = t.min(e);
         }
         t
@@ -599,12 +688,12 @@ mod link_tests {
         rom[rx210::ROM_BYTES - 4..].copy_from_slice(&rx210::ROM_BASE.to_le_bytes());
         let mut link = Link::new(&rom);
         link.lines(0, true, true);
-        let hw = &mut link.cpu.mcu.hw;
+        let hw = &mut link.cpu_mut().mcu.hw;
         // 8N1, BRR 0 at LOCO with ABCS: a 1.28 ms frame; receiver on.
         hw.write8(rx210::SCI1 + 7, 0x10);
         hw.write8(rx210::SCI1 + 1, 0);
         hw.write8(rx210::SCI1 + 2, 0x30);
-        let frame = link.cpu.byte_ns();
+        let frame = link.cpu().byte_ns();
         assert_eq!(frame, 1_280_000);
         // Three bytes written 2 us apart, as Main's SCI model allows.
         for (i, b) in [0xfe, 0x00, 0xfd].into_iter().enumerate() {
@@ -613,12 +702,109 @@ mod link_tests {
         for (i, b) in [0xfe, 0x00, 0xfd].into_iter().enumerate() {
             let due = 1_000_000 + frame * (i as u64 + 1);
             link.run(due - 10_000);
-            assert_ne!(link.cpu.mcu.hw.read8(rx210::SCI1 + 5), b, "byte {i} early");
+            assert_ne!(link.cpu_mut().mcu.hw.read8(rx210::SCI1 + 5), b, "byte {i} early");
             link.run(due);
-            let hw = &mut link.cpu.mcu.hw;
+            let hw = &mut link.cpu_mut().mcu.hw;
             let ssr = hw.read8(rx210::SCI1 + 4);
             assert_eq!(ssr & 0x20, 0, "byte {i} overran");
             assert_eq!(hw.read8(rx210::SCI1 + 5), b);
         }
+    }
+
+    /// A link whose Front CPU idles in `bra .` with SCI1 at 1.28 ms a
+    /// frame, transmitter and receiver on, powered and released at 0.
+    fn idle_link() -> Link {
+        let mut rom = vec![0xff; rx210::ROM_BYTES];
+        rom[..2].copy_from_slice(&[0x2e, 0x00]); // bra .
+        rom[rx210::ROM_BYTES - 4..].copy_from_slice(&rx210::ROM_BASE.to_le_bytes());
+        let mut link = Link::new(&rom);
+        link.lines(0, true, true);
+        let hw = &mut link.cpu_mut().mcu.hw;
+        hw.write8(rx210::SCI1 + 7, 0x10);
+        hw.write8(rx210::SCI1 + 1, 0);
+        hw.write8(rx210::SCI1 + 2, 0x30);
+        link
+    }
+
+    /// One window with the Front CPU lent out, as a host thread runs it.
+    fn lent_window(link: &mut Link, start: u64, end: u64) {
+        let mut cpu = link.lend(start);
+        cpu.run_until(end);
+        link.take_back(cpu, end);
+    }
+
+    /// Bytes Main writes while the Front CPU is out still land in RDR at
+    /// their own stop bits, exactly as when it is stepped in place: they
+    /// are a byte time ahead of Main, more than a window.
+    #[test]
+    fn bytes_main_writes_while_it_is_lent_arrive_on_time() {
+        const WINDOW: u64 = 100_000;
+        let mut link = idle_link();
+        let frame = link.cpu().byte_ns();
+        let mut now = 0;
+        // When RDR changed, by window. Distinct bytes, none RDR's reset 0.
+        let sent = [0xfe, 0x01, 0xfd];
+        let mut changes = Vec::new();
+        let mut rdr = 0;
+        while now < 1_000_000 + 4 * frame {
+            let end = now + WINDOW;
+            let mut cpu = link.lend(now);
+            if now == 1_000_000 {
+                // Main's side of the same window, while the CPU is away.
+                assert!(link.lent());
+                for (i, b) in sent.into_iter().enumerate() {
+                    link.from_main(now + 2_000 * i as u64, b);
+                }
+            }
+            cpu.run_until(end);
+            link.take_back(cpu, end);
+            now = end;
+            let hw = &mut link.cpu_mut().mcu.hw;
+            assert_eq!(hw.read8(rx210::SCI1 + 4) & 0x20, 0, "overrun by {now}");
+            let b = hw.read8(rx210::SCI1 + 5);
+            if b != rdr {
+                rdr = b;
+                changes.push((b, now));
+            }
+        }
+        // Each byte is in RDR by the end of the window holding its stop
+        // bit, a frame apart from 1 ms: 2.28, 3.56 and 4.84 ms.
+        let due: Vec<_> = (1..=3).map(|i| (1_000_000 + frame * i).next_multiple_of(WINDOW)).collect();
+        assert_eq!(changes, sent.into_iter().zip(due).collect::<Vec<_>>());
+    }
+
+    /// What the Front CPU sends while it is out reaches Main at the hand-
+    /// back, stamped with the time it finished on the wire.
+    #[test]
+    fn a_byte_the_front_cpu_sends_while_lent_reaches_main_at_the_hand_back() {
+        let mut link = idle_link();
+        link.cpu_mut().mcu.hw.write8(rx210::SCI1 + 3, 0x5a);
+        let mut now = 0;
+        while now < 1_200_000 {
+            lent_window(&mut link, now, now + 100_000);
+            now += 100_000;
+        }
+        let mut cpu = link.lend(now);
+        cpu.run_until(1_300_000);
+        assert_eq!(link.to_main(1_300_000), None, "nothing until it is back");
+        link.take_back(cpu, 1_300_000);
+        assert_eq!(link.to_main(1_279_999), None);
+        assert_eq!(link.to_main(1_300_000), Some(0x5a));
+    }
+
+    /// Power and reset changed while the Front CPU is out take effect at
+    /// the window's end, in the order Main changed them; a level Main
+    /// rewrites unchanged queues nothing.
+    #[test]
+    fn lines_changed_while_lent_apply_at_the_hand_back() {
+        let mut link = idle_link();
+        assert_eq!(link.cpu().starts, 1);
+        let cpu = link.lend(0);
+        link.lines(10_000, true, false);
+        link.lines(11_000, true, false);
+        link.lines(12_000, true, true);
+        link.take_back(cpu, 100_000);
+        assert_eq!(link.cpu().starts, 2, "held in reset, then released");
+        assert_eq!(link.cpu().running_since, Some(100_000));
     }
 }

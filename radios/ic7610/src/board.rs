@@ -668,6 +668,16 @@ impl Board {
     pub fn front_cpu(&self) -> Option<&crate::frontcpu::Link> {
         self.sci.link.as_deref()
     }
+    /// Lend the Front CPU out for a window (frontcpu::Link::lend); `None`
+    /// when Main's flash carried no program for it.
+    #[cfg(feature = "pchost")]
+    pub fn lend_front_cpu(&mut self, now: u64) -> Option<std::boxed::Box<crate::frontcpu::FrontCpu>> {
+        self.sci.link.as_mut().map(|link| link.lend(now))
+    }
+    #[cfg(feature = "pchost")]
+    pub fn take_back_front_cpu(&mut self, cpu: std::boxed::Box<crate::frontcpu::FrontCpu>, at: u64) {
+        self.sci.link.as_mut().expect("no Front CPU link to give it back to").take_back(cpu, at);
+    }
     pub fn apply_lines(&mut self, ctx: &Ctx, mem: &mut dyn GuestMem) {
         if self.applied_power != self.parts.power {
             self.applied_power = self.parts.power;

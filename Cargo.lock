@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "akp03e"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "alsa"
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "armv6m"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
 ]
@@ -166,7 +166,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bcm2710"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hostfb",
  "hv-core",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "bcm2710-gfx"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bcm2710",
  "gfx3d",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "bcm2710-net"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "akp03e",
  "bcm2710",
@@ -218,14 +218,14 @@ dependencies = [
 
 [[package]]
 name = "bcm2710-usb"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bcm2710",
 ]
 
 [[package]]
 name = "bcm2711"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hostfb",
  "hv-core",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "bcm2711-gfx"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bcm2711",
  "gfx3d",
@@ -351,18 +351,11 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "c55x"
-version = "0.3.0"
-
-[[package]]
-name = "c55x_map"
-version = "0.3.0"
-dependencies = [
- "c55x",
-]
+version = "0.3.1"
 
 [[package]]
 name = "c674x"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
  "ic7300",
@@ -421,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "cardstore"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
 ]
@@ -679,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "cyw43"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "dasp_sample"
@@ -689,7 +682,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "deskabi"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "digest"
@@ -918,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "emulator"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "armhost",
  "cpal",
@@ -991,7 +984,7 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
 name = "fatfs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
 ]
@@ -1077,28 +1070,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fpctl_dump"
-version = "0.3.0"
-dependencies = [
- "ic705",
- "ic7300",
- "ic9700",
- "parts",
- "radio3d",
-]
-
-[[package]]
-name = "ft8-host"
-version = "0.3.0"
-dependencies = [
- "hv-core",
- "ic7300",
- "ic9700",
- "parts",
- "rza1",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1124,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "gdbstub"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "tx-guard",
 ]
@@ -1141,7 +1112,7 @@ dependencies = [
 
 [[package]]
 name = "genet"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "gethostname"
@@ -1168,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "gfx3d"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
  "ic7300",
@@ -1274,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "gps"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "gpu-allocator"
@@ -1348,11 +1319,11 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
 name = "hostfb"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "hv"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bcm2710",
  "bcm2710-gfx",
@@ -1376,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "hv-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "sha2",
  "snapshot-derive",
@@ -1384,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "ic705"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "armhost",
  "gps",
@@ -1399,7 +1370,7 @@ dependencies = [
 
 [[package]]
 name = "ic7300"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "armhost",
  "c674x",
@@ -1413,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "ic7610"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "armhost",
  "gfx3d",
@@ -1429,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "ic9700"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "armhost",
  "armv6m",
@@ -1448,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "icomfw"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "icu_collections"
@@ -1580,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "input"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "radio3d",
 ]
@@ -1928,12 +1899,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "netboot-loader"
-version = "0.3.0"
-
-[[package]]
 name = "nios2"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
 ]
@@ -2350,7 +2317,7 @@ dependencies = [
 
 [[package]]
 name = "parts"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
  "radio3d",
@@ -2496,11 +2463,11 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qpu"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "qpu42"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "quick-error"
@@ -2534,11 +2501,11 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "radio3d"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "radiodiff"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ic9700",
 ]
@@ -2619,14 +2586,14 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "rl78"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
 ]
 
 [[package]]
 name = "rsba1"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "tx-guard",
 ]
@@ -2686,11 +2653,11 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rx"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "rza1"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
  "tx-guard",
@@ -2718,16 +2685,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "sdcard"
-version = "0.3.0"
-dependencies = [
- "fatfs",
- "zboot-slots",
-]
-
-[[package]]
 name = "sdrsrc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
 ]
@@ -2793,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "sharc"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "shlex"
@@ -2943,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "snapshot-derive"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2952,7 +2911,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-wire"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "stable_deref_trait"
@@ -3133,7 +3092,7 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "tx-guard"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "type-map"
@@ -3182,19 +3141,10 @@ dependencies = [
 
 [[package]]
 name = "usbgadget"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hv-core",
  "tx-guard",
-]
-
-[[package]]
-name = "usbstore-qemu"
-version = "0.3.0"
-dependencies = [
- "fatfs",
- "vl805",
- "zboot-slots",
 ]
 
 [[package]]
@@ -3220,7 +3170,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vl805"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "tx-guard",
 ]
@@ -3993,18 +3943,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "zboot-safe"
-version = "0.3.0"
-dependencies = [
- "bcm2711",
- "cardstore",
- "fatfs",
- "zboot-slots",
-]
-
-[[package]]
 name = "zboot-slots"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fatfs",
  "hv-core",

@@ -7,6 +7,21 @@ physical radio in front of you.
 
 Supported models: **IC-7300**, **IC-705**, **IC-9700**, **IC-7610**.
 
+## New in v0.3.1
+
+- **The IC-7610 at real time.** Its Front CPU and its display now run on
+  cores of their own beside the main processors, meeting them at fixed points
+  of emulated time, so a run is the same on any number of cores. Measured at
+  the Fastest clock: about 1.0x real time on 2 cores, 1.4x on 4 and 1.6x on 8,
+  up from about 0.6x. At Real time its speaker keeps up once booted.
+  `OHS_EMU_THREADS` sets the number of threads (1 restores the single-thread
+  run).
+- **Faster for every radio.** The screen is copied about 30 times a second
+  instead of after every slice of emulated time (the IC-9700 went from about
+  5.2x to 6.1x), and device reads that change nothing, and interrupt
+  acknowledgements, take a short path, proven to give a byte-identical boot
+  (3-7% less work at boot on the IC-705, IC-7300 and IC-9700).
+
 ## New in v0.3.0
 
 The PC emulator (`ohs-emulator`) grows from a screen in a window into a radio
@@ -31,12 +46,13 @@ you can use:
   a model of the RX210 (`crates/rx`), so no front-panel description is needed.
 - **A Linux AppImage** that runs on Debian 11, Ubuntu 22.04 and newer.
 
-## Known limits in v0.3.0
+## Known limits in v0.3.1
 
 - The IC-7610's LAN is not offered yet: with Network Control on, its firmware
   never brings the Ethernet link up in the emulator.
-- The IC-7610 runs at about half real time on a fast PC, so its live speaker
-  audio breaks up (the window says so); the S-meter, scope and CI-V are fine.
+- The IC-7610 boots slower than real time (its first ten or so seconds) and,
+  on a PC with one core, runs below real time throughout, where its live
+  speaker audio breaks up (the window says so).
 - The IC-9700's mini scope is not drawn yet: a short push of M.SCOPE does
   nothing. Hold it for about two seconds for the full SPECTRUM SCOPE, or send
   CI-V `27 10 01`.

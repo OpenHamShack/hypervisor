@@ -1181,8 +1181,15 @@ impl<P: Pins> Mcu<P> {
             return;
         }
         let mut stop = 0;
+        // `ns` as a cycle, recomputed only when the clock base moves (a
+        // clock switch or a reset): the u128 division it takes cost about
+        // a fifth of this loop's time when it was done every instruction.
+        let (mut base, mut target) = ((u64::MAX, 0, 0), 0);
         loop {
-            let target = self.hw.cycle_at(ns);
+            let now = (self.hw.base_ns, self.hw.base_cycle, self.hw.iclk_hz);
+            if now != base {
+                (base, target) = (now, self.hw.cycle_at(ns));
+            }
             if self.hw.cycle >= target {
                 break;
             }

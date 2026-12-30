@@ -7,6 +7,7 @@ pub mod firmware;
 pub mod ic7610;
 pub mod interfaces;
 pub mod keyboard;
+pub mod lanes;
 pub mod lcd;
 pub mod pace;
 pub mod panel;

@@ -489,6 +489,39 @@ impl armhost::Machine for Loaded {
             Host::Ic9700(h) => ic9700::pchost::read(h, now_ns, addr, size),
         }
     }
+    /// The boot's busy-wait polls of OSTM, answered without the full read
+    /// or reading back the line and the next event (`rza1::Soc::
+    /// quiet_read` says why that is the same read). pc_run always had
+    /// this; the app did not until 29 Dec 2026, and its boots and the 2 ns
+    /// clocks paid for it: 9 to 13% of the worker's time over the first
+    /// guest seconds, where most of these reads fall (notes/pc-rtf.md).
+    /// Nothing changes on the operate screen, which polls no timer.
+    fn read_quiet(&mut self, now_ns: u64, addr: u32, size: u8) -> Option<u32> {
+        match &mut self.host {
+            Host::Ic705(h) => h.board.quiet_read(now_ns, addr, size),
+            Host::Ic7300(h) => h.board.quiet_read(now_ns, addr, size),
+            Host::Ic9700(h) => h.board.quiet_read(now_ns, addr, size),
+        }
+    }
+    /// The GIC's registers, straight to the controller: each interrupt is
+    /// an IAR read, an RPR read and an EOIR write, and every priority-mask
+    /// write is read back, which made them 25-37% of every device access
+    /// on the operate screen (notes/pc-rtf.md). Each Board says why its
+    /// own `read` does nothing more for them (`gic_read`).
+    fn read_irq_only(&mut self, _now_ns: u64, addr: u32, size: u8) -> Option<u32> {
+        match &mut self.host {
+            Host::Ic705(h) => h.board.gic_read(addr, size),
+            Host::Ic7300(h) => h.board.gic_read(addr, size),
+            Host::Ic9700(h) => h.board.gic_read(addr, size),
+        }
+    }
+    fn write_irq_only(&mut self, _now_ns: u64, addr: u32, size: u8, value: u32) -> bool {
+        match &mut self.host {
+            Host::Ic705(h) => h.board.gic_write(addr, size, value),
+            Host::Ic7300(h) => h.board.gic_write(addr, size, value),
+            Host::Ic9700(h) => h.board.gic_write(addr, size, value),
+        }
+    }
     fn write(&mut self, now_ns: u64, addr: u32, size: u8, value: u32) {
         match &mut self.host {
             Host::Ic705(h) => ic705::pchost::write(h, now_ns, addr, size, value),
@@ -734,6 +767,109 @@ mod tests {
                     assert_eq!(at(w / 2 - 1, h - 1), [255, 0, 0, 255], "{name} left edge");
                     assert_eq!(at(w / 2, h - 1), [0, 0, 255, 255], "{name} right half");
                     assert_eq!(at(w - 1, 200), [0, 0, 255, 255], "{name} right edge");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The engine's short paths (`read_quiet`, `read_irq_only`,
+    /// `write_irq_only`) against the full `read` and `write` on a twin of
+    /// each radio's Board, access for access: the same value, the same IRQ
+    /// line and the same next event after each, and the line and event are
+    /// what the engine keeps instead of reading them back. A short path
+    /// that stood aside from everything would pass the comparison, so each
+    /// must also have answered.
+    #[test]
+    fn the_short_paths_give_what_the_full_paths_give_on_every_radio() {
+        use armhost::Machine;
+        use hv_core::vgic::reg::*;
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                for model in SINGLE_CPU {
+                    let companion = match model {
+                        Model::Ic705 => vec![],
+                        Model::Ic7300 => vec![0; ic7300::pchost::EEPROM_BYTES],
+                        Model::Ic9700 => vec![0; ic9700::pchost::EEPROM_BYTES],
+                        Model::Ic7610 => unreachable!("not in SINGLE_CPU"),
+                    };
+                    let build = || Loaded::build(model, vec![0u8; model.flash_bytes()].into_boxed_slice(), &companion, &[]);
+                    let (mut short, mut full) = (build(), build());
+                    let name = model.label();
+                    let same = |short: &Loaded, full: &Loaded, what: &str| {
+                        assert_eq!(short.irq_line(), full.irq_line(), "{name}: IRQ line after {what}");
+                        assert_eq!(short.next_event_ns(), full.next_event_ns(), "{name}: next event after {what}");
+                    };
+                    let (dist, cpu) = (rza1::map::GIC_DIST_BASE, rza1::map::GIC_CPU_BASE);
+                    let ostm1 = rza1::map::OSTM0_BASE + rza1::ostm::CHANNEL_STRIDE;
+                    let cpg = rza1::map::CPG_BASE;
+                    // Every module out of standby; OSTM1 free-running,
+                    // matching 1000 counts in, its interrupt enabled at the
+                    // distributor, and SGI 3 raised by software. All of it
+                    // the full way on both, so the twins start equal.
+                    let mut setup = vec![];
+                    setup.extend((2..14).map(|n| (cpg + rza1::mstp::stbcr(n), 1, 0)));
+                    setup.extend([(ostm1 + 0x20, 4, 2), (ostm1, 4, 1000), (ostm1 + 0x14, 4, 1)]);
+                    setup.extend([(dist + ICDDCR, 4, 1), (cpu + ICCICR, 4, 1), (cpu + ICCPMR, 4, 0xf8)]);
+                    setup.extend([(dist + ICDISER, 4, 0xffff), (dist + ICDISER + 4, 4, !0), (dist + ICDISER + 8, 4, !0)]);
+                    for &(addr, size, value) in &setup {
+                        short.write(0, addr, size, value);
+                        full.write(0, addr, size, value);
+                    }
+                    same(&short, &full, "setup");
+                    // The interrupt round the firmware makes for each one,
+                    // a mask written and read back, and its timer polled,
+                    // moved on 97 ns a step past OSTM1's match.
+                    let (mut quiet, mut gic) = (0, 0);
+                    let mut now = 0;
+                    for round in 0..40u32 {
+                        let sgi = (2 << 24) | (round % 16);
+                        let steps: [(u32, u8, Option<u32>); 8] = [
+                            (dist + ICDSGIR, 4, Some(sgi)),
+                            (cpu + ICCHPIR, 4, None),
+                            (cpu + ICCIAR, 4, None),
+                            (cpu + ICCRPR, 4, None),
+                            (cpu + ICCPMR, 4, Some(0x80 + (round & 7) * 8)),
+                            (cpu + ICCPMR, 4, None),
+                            (cpu + ICCEOIR, 4, Some(round % 16)),
+                            (ostm1 + 4, 4, None),
+                        ];
+                        for (addr, size, write) in steps {
+                            now += 97;
+                            let what = format!("{addr:#x} at {now} ns");
+                            match write {
+                                Some(v) => {
+                                    if short.write_irq_only(now, addr, size, v) {
+                                        gic += 1;
+                                    } else {
+                                        short.write(now, addr, size, v);
+                                    }
+                                    full.write(now, addr, size, v);
+                                }
+                                None => {
+                                    let v = if let Some(v) = short.read_quiet(now, addr, size) {
+                                        quiet += 1;
+                                        v
+                                    } else if let Some(v) = short.read_irq_only(now, addr, size) {
+                                        gic += 1;
+                                        v
+                                    } else {
+                                        short.read(now, addr, size)
+                                    };
+                                    assert_eq!(v, full.read(now, addr, size), "{name}: {what}");
+                                }
+                            }
+                            same(&short, &full, &what);
+                        }
+                    }
+                    assert_eq!(short.fault(), None, "{name}");
+                    assert!(quiet > 0, "{name}: no OSTM poll was answered quietly");
+                    assert_eq!(gic, 40 * 7, "{name}: every GIC access on the short path");
+                    for addr in [ostm1 + 4, rza1::map::SCIF0_BASE] {
+                        assert_eq!(short.read_irq_only(now, addr, 4), None, "{name}: {addr:#x} is not the GIC's");
+                    }
                 }
             })
             .unwrap()

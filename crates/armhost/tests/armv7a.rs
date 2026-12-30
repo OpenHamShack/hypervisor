@@ -288,3 +288,66 @@ fn a_quiet_read_takes_its_instruction_time_and_reads_nothing_back() {
     // The engine reads the IRQ line once on entry, and nothing after.
     assert_eq!(board.0.get(), 1);
 }
+
+#[test]
+fn an_irq_only_access_follows_the_line_and_keeps_the_deadline() {
+    // The interrupt controller's round: a write that raises the line (a
+    // software interrupt), taken at the very next instruction boundary, and
+    // an acknowledging read in the handler that drops it. Neither may go
+    // the full way or read the next event back; each reads the line.
+    // MOV r0,#1; STR r0,[r1]; ADD r0,r0,#1; WFI. Vector: MOV r4,lr;
+    // LDR r5,[r1]; SUBS pc,lr,#4.
+    struct Gic {
+        line: bool,
+        lines_read: std::cell::Cell<u32>,
+        accesses: Vec<(u64, bool, u32)>,
+    }
+    impl Machine for Gic {
+        fn read(&mut self, _: u64, _: u32, _: u8) -> u32 {
+            panic!("full read of the interrupt controller")
+        }
+        fn write(&mut self, _: u64, _: u32, _: u8, _: u32) {
+            panic!("full write to the interrupt controller")
+        }
+        fn read_irq_only(&mut self, now: u64, addr: u32, _: u8) -> Option<u32> {
+            (addr == DEVICE).then(|| {
+                self.accesses.push((now, false, 9));
+                self.line = false;
+                9
+            })
+        }
+        fn write_irq_only(&mut self, now: u64, addr: u32, _: u8, value: u32) -> bool {
+            if addr != DEVICE {
+                return false;
+            }
+            self.accesses.push((now, true, value));
+            self.line = true;
+            true
+        }
+        fn tick(&mut self, _: u64) {
+            panic!("no event was scheduled")
+        }
+        fn irq_line(&self) -> bool {
+            self.lines_read.set(self.lines_read.get() + 1);
+            self.line
+        }
+        fn next_event_ns(&self) -> u64 {
+            panic!("an IRQ-only access read the next event back")
+        }
+    }
+    for ns in [2, 32] {
+        let (mut memory, mut engine) = rig(&[0xe3a0_0001, 0xe581_0000, 0xe280_0001, 0xe320_f003]);
+        put(&mut memory, 0x18, &[0xe1a0_400e, 0xe591_5000, 0xe25e_f004]);
+        engine.set_cpsr(0x13);
+        let mut board = Gic { line: false, lines_read: Default::default(), accesses: Vec::new() };
+        let mut c = clock(ns, u64::MAX);
+        assert_eq!(engine.run(&mut c, &mut board).unwrap(), Exit::Wait { pc: CODE + 16 });
+        // Taken after the store, before the ADD: the handler returns to it.
+        assert_eq!(engine.cpu.r[4], CODE + 12);
+        assert_eq!((engine.cpu.r[0], engine.cpu.r[5], c.irq_count), (2, 9, 1));
+        assert_eq!(board.accesses, [(ns, true, 1), (3 * ns, false, 9)]);
+        // Once on entry, then once after each of the two accesses.
+        assert_eq!(board.lines_read.get(), 3);
+        assert_eq!((c.instructions, c.ns), (7, 7 * ns));
+    }
+}

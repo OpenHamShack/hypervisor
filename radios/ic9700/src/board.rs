@@ -874,6 +874,23 @@ impl Board {
         self.soc.quiet_read(now_ns, addr, size)
     }
 
+    /// The GIC's registers, which `read` and `write` hand to the SoC
+    /// untouched (none is on CS1 or CS2, a SUB link pin, a UART or
+    /// `fast_access`'s port 1), and the SoC answers before anything else
+    /// (`rza1::Soc::gic_read`): so they can move the IRQ line and nothing
+    /// else, `armhost::Machine::read_irq_only`'s promise, and never latch
+    /// an unmodelled-access fault. None for any other address.
+    #[inline]
+    pub fn gic_read(&mut self, addr: u32, size: u8) -> Option<u32> {
+        rza1::Soc::gic_read(&mut self.soc.gic, addr, size).map(|r| r.0)
+    }
+
+    /// `gic_read`'s write: true if `addr` was the GIC's.
+    #[inline]
+    pub fn gic_write(&mut self, addr: u32, size: u8, value: u32) -> bool {
+        rza1::Soc::gic_write(&mut self.soc.gic, addr, size, value).is_some()
+    }
+
     pub fn write(&mut self, ctx: &Ctx, addr: u32, size: u8, value: u32, mem: &mut dyn GuestMem) -> Option<&'static str> {
         if let o @ 0..cpld::SIZE = addr.wrapping_sub(CS2_BASE) {
             let nconfig_before = self.parts.cpld.nconfig();
@@ -1098,8 +1115,8 @@ impl Board {
         let fp = if cfg!(feature = "civ-paced") && self.soc.dev.scif[FRONT_SCIF].rx_backlog() != 0 {
             None
         } else { p.fp.next_event_ns() };
-        [self.soc.next_event_ns(), fp, p.sub.next_event_ns(), p.rtc.next_event_ns(), #[cfg(feature="usb-gps")] self.gps.next_event_ns(self.soc.dev.scif[crate::gps::DATA_SCIF].rx_backlog()<32),
-         #[cfg(feature = "cold-power")] self.cold.next_event_ns()].into_iter().flatten().min()
+        rza1::earliest([self.soc.next_event_ns(), fp, p.sub.next_event_ns(), p.rtc.next_event_ns(), #[cfg(feature="usb-gps")] self.gps.next_event_ns(self.soc.dev.scif[crate::gps::DATA_SCIF].rx_backlog()<32),
+         #[cfg(feature = "cold-power")] self.cold.next_event_ns()])
     }
 
     /// A device changed outside MMIO: keep the FPGA SRAM in DMA's bus view.

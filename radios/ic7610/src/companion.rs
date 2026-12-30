@@ -227,7 +227,7 @@ impl Sci {
         #[cfg(feature = "pchost")]
         if let Some(link) = &self.link {
             return match kind {
-                Kind::Key => link.cpu.supports_key(id),
+                Kind::Key => link.cpu().supports_key(id),
                 Kind::Encoder => id < 5,
                 Kind::Pot => id < 6,
             };
@@ -261,14 +261,14 @@ impl Sci {
                 return;
             }
             link.run(now);
-            return link.cpu.key(now, id, down);
+            return link.cpu_mut().key(now, id, down);
         }
         self.panel.key(now, id, down)
     }
     pub fn key_down(&self, id: usize) -> bool {
         #[cfg(feature = "pchost")]
         if let Some(link) = &self.link {
-            return link.cpu.key_down(id);
+            return link.cpu().key_down(id);
         }
         self.panel.key_down(id)
     }
@@ -276,7 +276,7 @@ impl Sci {
         #[cfg(feature = "pchost")]
         if let Some(link) = &mut self.link {
             link.run(now);
-            return link.cpu.turn(now, id, steps);
+            return link.cpu_mut().turn(now, id, steps);
         }
         self.panel.turn(now, id, steps)
     }
@@ -284,14 +284,14 @@ impl Sci {
         #[cfg(feature = "pchost")]
         if let Some(link) = &mut self.link {
             link.run(now);
-            return link.cpu.pot(now, id, value);
+            return link.cpu_mut().pot(now, id, value);
         }
         self.panel.pot(now, id, value)
     }
     pub fn pot_value(&self, id: usize) -> Option<u8> {
         #[cfg(feature = "pchost")]
         if let Some(link) = &self.link {
-            return link.cpu.pot_value(id);
+            return link.cpu().pot_value(id);
         }
         self.panel.pot_value(id)
     }
@@ -299,14 +299,14 @@ impl Sci {
         #[cfg(feature = "pchost")]
         if let Some(link) = &mut self.link {
             link.run(now);
-            return link.cpu.touch(now, at);
+            return link.cpu_mut().touch(now, at);
         }
         self.panel.touch(now, at)
     }
     pub fn touching(&self) -> Option<(u16, u16)> {
         #[cfg(feature = "pchost")]
         if let Some(link) = &self.link {
-            return link.cpu.touching();
+            return link.cpu().touching();
         }
         self.panel.touching()
     }

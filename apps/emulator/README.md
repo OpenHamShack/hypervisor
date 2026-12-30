@@ -142,6 +142,15 @@ Front CPU program in it is refused.
 A missing or wrong-sized companion file is refused by name before any Board
 is built, the same as the other radios' `fpga-flash.bin`/`eeprom.img`.
 
+The 7610 uses more than one core when the PC has them (`src/lanes.rs`;
+notes/pc-rtf.md, "Several cores"): with two or more, the display is
+composited on a thread of its own, and with four or more the Front CPU
+runs beside Main and SUB, on the same 100 us windows of guest time either
+way, so the radio behaves identically on any number of cores. The number
+comes from the cores the OS gives the app; `OHS_EMU_THREADS=N` overrides
+it (1 puts everything on one thread). `OHS_EMU_PROFILE=1` prints where the
+wall time went, by part, every ten guest seconds on stderr.
+
 The CPU engine is `armv7a` (crates/armv7a), our own MIT interpreter, compiled
 in. The execution loop drives it through `armhost::Engine`, so another engine
 could be dropped in at that seam without special-casing it.

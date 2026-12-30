@@ -259,6 +259,19 @@ pub fn front_cpu_running(h: &Host) -> bool {
     h.board.front_cpu().is_some()
 }
 
+/// Main's Front CPU, caught up to `now`, for a host to run on a thread of
+/// its own for one window of guest time (`frontcpu::Link`'s doc comment
+/// says what that changes); `None` when there is no program to run. It
+/// must come back through `take_back_front` before anything else here is
+/// asked of the panel.
+pub fn lend_front(h: &mut Host, now: u64) -> Option<Box<crate::frontcpu::FrontCpu>> {
+    h.board.lend_front_cpu(now)
+}
+/// The Front CPU back from `lend_front`, run to `at`, the window's end.
+pub fn take_back_front(h: &mut Host, cpu: Box<crate::frontcpu::FrontCpu>, at: u64) {
+    h.board.take_back_front_cpu(cpu, at);
+}
+
 /// Every front-panel key, encoder or touch, by `parts::fpctl`'s ids - Main
 /// only; `Board::panel()` on the display Board supports nothing.
 pub fn panel_key(h: &mut Host, ns: u64, id: usize, down: bool) {
@@ -369,34 +382,63 @@ pub fn lan_service<const N: usize>(
 /// same `gfx3d::compose` path `radios/ic7610/examples/firmware_host.rs`'s
 /// `model_composite` uses, kept here so the app needs no C ABI for it.
 pub fn composite(sub: &mut Host) -> Option<Vec<u16>> {
+    let mut planes = Planes::default();
+    copy_planes(sub, &mut planes);
+    compose_planes(&planes)
+}
+
+/// The planes SUB's VDC5 is showing, copied out of its memory with their
+/// palettes, so a host can composite them on another thread while SUB
+/// runs on (compositing an 800 x 480 stack of up to four planes costs
+/// several milliseconds, as much as a whole slice of guest time on the
+/// Fastest clock). Kept between frames so the copies reuse their buffers.
+#[derive(Default)]
+pub struct Planes {
+    /// As shown; each one's `pa` is its index into `bytes`, and its
+    /// `palette` one more than its index into `palettes` (0: none).
+    layers: gfx3d::compose::Layers,
+    bytes: [Vec<u8>; gfx3d::compose::MAX_LAYERS],
+    palettes: [Vec<u32>; gfx3d::compose::MAX_LAYERS],
+}
+
+/// Copy what SUB's display shows into `out`, at this instant.
+pub fn copy_planes(sub: &mut Host, out: &mut Planes) {
+    let t = (LCD_WIDTH as u32, LCD_HEIGHT as u32);
+    let mut layers = gfx3d::compose::from_vdc5_mapped(
+        &sub.board.soc.dev.vdc5.scanout(),
+        t,
+        |a, n| sub.mem.at(a, n, false).ok().map(|p| p as usize),
+        |plane| plane as usize + 1,
+    );
+    for (i, layer) in layers.iter_mut().enumerate() {
+        let Some(l) = layer else { continue };
+        let bytes = unsafe { slice::from_raw_parts(l.pa as *const u8, l.span()) };
+        out.bytes[i].clear();
+        out.bytes[i].extend_from_slice(bytes);
+        l.pa = i;
+        if l.palette != 0 {
+            let plane = (l.palette - 1) as u8;
+            let colors = sub.board.soc.dev.vdc5_clut.colors(plane, sub.board.soc.dev.vdc5.clut_banks()[plane as usize]);
+            out.palettes[i].clear();
+            out.palettes[i].extend_from_slice(colors);
+            l.palette = i + 1;
+        }
+    }
+    out.layers = layers;
+}
+
+/// `copy_planes`'s picture as the panel shows it, in linear RGB565, or
+/// `None` if no plane was enabled.
+pub fn compose_planes(planes: &Planes) -> Option<Vec<u16>> {
     use gfx3d::{compose, texel::{Lt, Utiles}};
     let t = Lt { w: LCD_WIDTH as u32, h: LCD_HEIGHT as u32 };
-    let layers = compose::from_vdc5_mapped(
-        &sub.board.soc.dev.vdc5.scanout(),
-        (t.w, t.h),
-        |a, n| sub.mem.at(a, n, false).ok().map(|p| p as usize),
-        |plane| {
-            sub.board
-                .soc
-                .dev
-                .vdc5_clut
-                .colors(plane, sub.board.soc.dev.vdc5.clut_banks()[plane as usize])
-                .as_ptr() as usize
-        },
-    );
     let mut pixels = alloc::vec![0u32; t.bytes() / 4];
     let shown = compose::panel_frame(
-        &layers,
+        &planes.layers,
         &t,
         &mut pixels,
-        |l| unsafe { slice::from_raw_parts(l.pa as *const u8, l.span()) },
-        |l| {
-            if l.palette == 0 {
-                &[]
-            } else {
-                unsafe { slice::from_raw_parts(l.palette as *const u32, 256) }
-            }
-        },
+        |l| &planes.bytes[l.pa][..l.span()],
+        |l| if l.palette == 0 { &[] } else { &planes.palettes[l.palette - 1] },
     );
     if !shown {
         return None;

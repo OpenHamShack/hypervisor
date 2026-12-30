@@ -18,6 +18,16 @@ use std::time::{Duration, Instant};
 /// One UI frame's worth of guest time between redraws and input checks.
 const SLICE_NS: u64 = 16_000_000;
 
+/// How often, in wall time, a run loop captures the radio's screen for the
+/// window. It used to be every slice, which on Fastest is several times
+/// the window's own repaint rate: on the operate screen that was 8-18% of
+/// the worker's time on the 705/7300/9700 and over a quarter on the 7610,
+/// all spent on frames nobody saw (rate-limiting it measured 1.07x on the
+/// 705 and 1.26-1.54x on the 9700, 29 Dec 2026). Wall time rather than
+/// guest time so a paced run still paints at the same rate. Only the
+/// picture is sampled less often; the radio runs exactly as before.
+pub(crate) const LCD_EVERY: Duration = Duration::from_millis(33);
+
 #[derive(Debug)]
 pub enum Input {
     Key(usize, bool),
@@ -417,6 +427,7 @@ fn run_loop<O>(
     }
     let receiver = shared.receiver.lock().unwrap().clone();
 
+    let mut lcd_last: Option<Instant> = None;
     loop {
         loop {
             let got = input.try_recv().map(|i| {
@@ -479,8 +490,11 @@ fn run_loop<O>(
             window = (Instant::now(), ns);
         }
 
-        if let Some(frame) = radio.lcd_frame(ns).map_err(|e| format!("LCD: {e}"))? {
-            *shared.pixels.lock().unwrap() = Some(frame);
+        if lcd_last.is_none_or(|t| t.elapsed() >= LCD_EVERY) {
+            lcd_last = Some(Instant::now());
+            if let Some(frame) = radio.lcd_frame(ns).map_err(|e| format!("LCD: {e}"))? {
+                *shared.pixels.lock().unwrap() = Some(frame);
+            }
         }
         *shared.panel.lock().unwrap() = PanelState::read(radio, model.tables().pots.len());
         wake();

@@ -31,6 +31,15 @@ impl Bus for Io<'_> {
         if let Some(v) = self.machine.read_quiet(ns, addr, size) {
             return v;
         }
+        // The deadline is left as it was only on the machine's word that
+        // this access cannot move it (Machine::read_irq_only). Nothing here
+        // tries to infer that from the address or from what came back: a
+        // missed recompute would be a silent timing bug, an event serviced
+        // late with nothing to show for it but a different boot.
+        if let Some(v) = self.machine.read_irq_only(ns, addr, size) {
+            self.irq = self.machine.irq_line();
+            return v;
+        }
         let v = self.machine.read(ns, addr, size);
         self.irq = self.machine.irq_line();
         self.clock.next_ns = self.machine.next_event_ns();
@@ -38,6 +47,10 @@ impl Bus for Io<'_> {
     }
     fn write(&mut self, addr: u32, size: u8, value: u32) {
         let ns = self.clock.ns + self.offset as u64 * self.clock.instruction_ns;
+        if self.machine.write_irq_only(ns, addr, size, value) {
+            self.irq = self.machine.irq_line();
+            return;
+        }
         self.machine.write(ns, addr, size, value);
         self.irq = self.machine.irq_line();
         self.clock.next_ns = self.machine.next_event_ns();

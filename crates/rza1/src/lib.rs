@@ -1291,6 +1291,26 @@ impl Soc {
     }
 }
 
+/// The earliest of a board's deadlines, None if none is set: what
+/// `.into_iter().flatten().min()` gives, written as a plain loop because
+/// the compiler makes that one fast. A Board computes this after almost
+/// every device access the CPU makes. On the IC-705, fourteen deadlines,
+/// perf put half of Board::next_event_ns's samples in the iterator's own
+/// code, and this loop took 0.8% of host instructions and 3-4% of cycles
+/// off its PC emulator's first 70 guest seconds (29 Dec 2026).
+#[inline]
+pub fn earliest<const N: usize>(deadlines: [Option<u64>; N]) -> Option<u64> {
+    let mut best = None;
+    for d in deadlines {
+        if let Some(t) = d
+            && best.is_none_or(|b| t < b)
+        {
+            best = Some(t);
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1359,6 +1379,22 @@ mod tests {
 
         let mut gated = Soc::new(SocParams { module_stops: true, ..IC7300 });
         assert!(gated.quiet_read(0, ostm1 + 4, 4).is_none(), "OSTM is in module standby out of reset");
+    }
+
+    #[test]
+    fn earliest_is_the_minimum_of_the_deadlines_that_are_set() {
+        assert_eq!(earliest::<0>([]), None);
+        assert_eq!(earliest([None, None]), None);
+        assert_eq!(earliest([None, Some(u64::MAX), None]), Some(u64::MAX), "set, though as late as can be");
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..10_000 {
+            let mut d = [None; 14];
+            for slot in &mut d {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *slot = (state >> 62 != 0).then_some((state >> 20) % 50);
+            }
+            assert_eq!(earliest(d), d.into_iter().flatten().min(), "{d:?}");
+        }
     }
 
     #[test]
