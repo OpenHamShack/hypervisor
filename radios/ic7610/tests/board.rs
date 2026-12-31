@@ -590,3 +590,155 @@ fn civ_frames_reach_main_whatever_its_ram_holds() {
         assert_eq!(b.stats.civ_to_cpu, 12);
     }).unwrap().join().unwrap();
 }
+
+/// Main's 250 us service tick (MTU2 channel 3, set up as the firmware sets
+/// it up) gets the 8 ns clock's CPU work between ticks when the PC runs the
+/// CPU slower, but only while the firmware has its Ethernet receiver on:
+/// before that it keeps real time, so boot's tick-counted delays are not
+/// stretched with it, and an ETHER reset puts it back. At 8 ns and faster
+/// it is always real time, and a speed change while it counts moves the
+/// next tick without a jump. Without the stretch Network Control's link
+/// poller starved at 32 ns; with it from reset a fresh radio took 6-10
+/// guest seconds longer to boot (`Board::set_main_work_clock`).
+#[test]
+fn mains_service_tick_follows_the_cpu_clock_once_the_network_is_up() {
+    std::thread::Builder::new().stack_size(32 << 20).spawn(|| {
+        use rza1::{map, mstp};
+        const TIER_3: u32 = map::MTU2_BASE + 0x208;
+        const TSR_3: u32 = map::MTU2_BASE + 0x22c;
+        const TCNT_3: u32 = map::MTU2_BASE + 0x210;
+        const TGRA_3: u32 = map::MTU2_BASE + 0x218;
+        const TSTR: u32 = map::MTU2_BASE + 0x280;
+        const ECMR: u32 = map::ETHER_BASE + 0x500;
+        const ARSTR: u32 = map::ETHER_BASE + 0x1800;
+        let mut ram = Ram(vec![0; 1 << 20]);
+        let mut b = Board::new(&[], 0, &[]);
+        let mut w = |b: &mut Board, now_ns, addr, size, v| { b.write(&Ctx { now_ns }, addr, size, v, &mut ram).unwrap(); };
+        let r = |b: &mut Board, now_ns, addr, size| b.read(&Ctx { now_ns }, addr, size, &mut Ram(vec![])).unwrap().0;
+        // Whether channel 3 has matched by `now_ns`; a match is cleared as
+        // the firmware clears it, and the next compare set `counts` on.
+        let tick = |b: &mut Board, w: &mut dyn FnMut(&mut Board, u64, u32, u8, u32), now_ns, next| {
+            let hit = r(b, now_ns, TSR_3, 1) & 1 == 1;
+            if hit {
+                w(b, now_ns, TSR_3, 1, 0xfe);
+                w(b, now_ns, TGRA_3, 2, next);
+            }
+            hit
+        };
+        b.set_main_work_clock(0, 32);
+        w(&mut b, 0, map::CPG_BASE + mstp::STBCR3, 1, 0xf5);
+        w(&mut b, 0, map::CPG_BASE + mstp::stbcr(7), 1, 0x2f);
+        w(&mut b, 0, TGRA_3, 2, 8000);
+        w(&mut b, 0, TIER_3, 1, 1);
+        w(&mut b, 0, TSTR, 1, 0x40);
+        // Booting, the receiver off: 8,000 counts of P0 are 250 us at 32 ns.
+        assert!(!tick(&mut b, &mut w, 249_999, 16000));
+        assert!(tick(&mut b, &mut w, 250_000, 16000));
+        // The network task switches the receiver on (RE | TE): from here
+        // the same counts span four times that.
+        w(&mut b, 250_000, ECMR, 4, 0x60);
+        assert!(!tick(&mut b, &mut w, 1_249_999, 24000));
+        assert!(tick(&mut b, &mut w, 1_250_000, 24000));
+        // The user picks the faithful 2 ns clock 1,000 counts later: the
+        // other 7,000 take their physical 218.75 us.
+        b.set_main_work_clock(1_375_000, 2);
+        assert_eq!(r(&mut b, 1_375_000, TCNT_3, 2), 17000);
+        assert!(!tick(&mut b, &mut w, 1_593_749, 32000));
+        assert!(tick(&mut b, &mut w, 1_593_750, 32000));
+        // Back to Fastest with the receiver still on: stretched again.
+        b.set_main_work_clock(1_593_750, 32);
+        assert!(!tick(&mut b, &mut w, 2_593_749, 40000));
+        assert!(tick(&mut b, &mut w, 2_593_750, 40000));
+        // ETHER's reset turns the receiver off, and the tick goes back to
+        // real time until the stack is brought up again.
+        w(&mut b, 2_593_750, ARSTR, 4, 1);
+        assert!(!tick(&mut b, &mut w, 2_843_749, 48000));
+        assert!(tick(&mut b, &mut w, 2_843_750, 48000));
+        // SUB's board has no part in it.
+        let mut sub = Board::new_display();
+        sub.set_main_work_clock(0, 32);
+        assert_eq!(sub.soc.dev.mtu2.work_clock(3), (1, 1));
+    }).unwrap().join().unwrap();
+}
+
+/// CS2 as plain shared memory, as the PC host maps it for both CPUs.
+struct Cs2(Vec<u8>);
+impl GuestMem for Cs2 {
+    fn read(&mut self, a: u32, b: &mut [u8]) -> Result<(), ()> {
+        let off = a.wrapping_sub(CS2_BASE) as usize;
+        b.copy_from_slice(self.0.get(off..off + b.len()).ok_or(())?);
+        Ok(())
+    }
+    fn write(&mut self, a: u32, b: &[u8]) -> Result<(), ()> {
+        let off = a.wrapping_sub(CS2_BASE) as usize;
+        self.0.get_mut(off..off + b.len()).ok_or(())?.copy_from_slice(b);
+        Ok(())
+    }
+}
+
+/// Main's scan of the version diodes, as Main does it: each column driven
+/// alone in the low byte of the column register (its high byte kept), the
+/// three rows read back, one row byte each. On the PC host Main's writes
+/// land in the shared memory itself, so they are written there too.
+fn scan_version_diodes(b: &mut Board, mem: &mut dyn GuestMem) -> [u8; 3] {
+    let ctx = Ctx { now_ns: 1_000_000 };
+    let mut rows = [0u8; 3];
+    for column in 0..8 {
+        let drive = 0x8000 | 1u32 << column;
+        b.write(&ctx, VERSION_STRAP_COLUMN, 2, drive, mem);
+        let _ = mem.write(VERSION_STRAP_COLUMN, &(drive as u16).to_le_bytes());
+        let read = b.read(&ctx, VERSION_STRAP_ROWS, 4, mem).unwrap().0;
+        for (r, row) in rows.iter_mut().enumerate() {
+            *row |= (((read >> r) & 1) as u8) << column;
+        }
+    }
+    rows
+}
+
+/// A new radio (an erased EEPROM, 0xFF or 0x00) is a European one, read
+/// back through the matrix the way Main reads it, on the Pi's board (Main
+/// alone, CS2 its own) and on the PC's (CS2 shared memory). The rest of
+/// the row register reads what the memory holds, as before.
+#[test]
+fn a_new_radio_has_a_european_radios_version_diodes() {
+    std::thread::Builder::new().stack_size(32 << 20).spawn(|| {
+        for blank in [0xffu8, 0x00] {
+            let eeprom = vec![blank; 16384];
+            let mut b = Board::new(&eeprom, 0, &[]);
+            assert_eq!(scan_version_diodes(&mut b, &mut Cs2(vec![0; CS2_SIZE])), EUR_VERSION_STRAPS);
+
+            let mut b = Board::new(&eeprom, 0, &[]);
+            b.use_shared_cs2();
+            let mut cs2 = Cs2(vec![0; CS2_SIZE]);
+            cs2.0[0x2000..0x2002].copy_from_slice(&0xa5a8u16.to_le_bytes());
+            assert_eq!(scan_version_diodes(&mut b, &mut cs2), EUR_VERSION_STRAPS);
+            let ctx = Ctx { now_ns: 0 };
+            let _ = cs2.write(VERSION_STRAP_COLUMN, &[0]);
+            assert_eq!(b.read(&ctx, VERSION_STRAP_ROWS, 2, &mut cs2).unwrap().0, 0xa5a8, "no column, no rows");
+        }
+    }).unwrap().join().unwrap();
+}
+
+/// A radio already in use keeps the diodes its firmware recorded in the
+/// EEPROM, Japanese (none) included, so its settings are never taken for
+/// another radio's; a record that is not one (its fourth byte set) is
+/// not trusted.
+#[test]
+fn a_radio_in_use_keeps_the_version_its_eeprom_recorded() {
+    let used = |record: [u8; 4]| {
+        let mut eeprom = vec![0xffu8; 16384];
+        eeprom[0x40] = 0x12; // some setting written
+        eeprom[VERSION_STRAPS_IN_EEPROM..VERSION_STRAPS_IN_EEPROM + 4].copy_from_slice(&record);
+        version_straps_for(&eeprom)
+    };
+    assert_eq!(used([0, 0, 0, 0]), [0, 0, 0]);
+    assert_eq!(used([0xc6, 0xf4, 0xc0, 0]), [0xc6, 0xf4, 0xc0]);
+    assert_eq!(used([0xff; 4]), EUR_VERSION_STRAPS);
+    assert_eq!(version_straps_for(&[]), EUR_VERSION_STRAPS);
+    std::thread::Builder::new().stack_size(32 << 20).spawn(move || {
+        let mut eeprom = vec![0xffu8; 16384];
+        eeprom[VERSION_STRAPS_IN_EEPROM..VERSION_STRAPS_IN_EEPROM + 4].copy_from_slice(&[0, 0, 0, 0]);
+        let mut b = Board::new(&eeprom, 0, &[]);
+        assert_eq!(scan_version_diodes(&mut b, &mut Cs2(vec![0; CS2_SIZE])), [0, 0, 0]);
+    }).unwrap().join().unwrap();
+}

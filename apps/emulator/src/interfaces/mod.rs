@@ -70,16 +70,16 @@ impl Offers {
             Model::Ic7300 => Offers { wires: &[Wire::Usb], tcp: None, serial: Wire::Usb, lan: false },
             // TCP 7300 is [REMOTE] here, as on the Pi (notes/ic7610-serial.md);
             // the serial port is the USB CI-V port, as a PC sees it. The LAN
-            // would be Main's own RS-BA1 server, as on the 9700, and the relay
-            // for it is built. It is not offered yet: with Network Control
-            // on, Main resets the PHY, starts auto-negotiation and never
-            // reads it again, so nothing ever answers. A tick box that
-            // connects to nothing would look like the user's mistake.
+            // is Main's own RS-BA1 server, as on the 9700. It was held back
+            // while Main never looked at its PHY again after starting
+            // auto-negotiation; that was its idle-priority link poller
+            // starved at the Fastest clock, now fixed by scaling Main's
+            // service tick (ic7610::board::Board::set_main_work_clock).
             Model::Ic7610 => Offers {
                 wires: &[Wire::Remote, Wire::Usb],
                 tcp: Some(Wire::Remote),
                 serial: Wire::Usb,
-                lan: false,
+                lan: true,
             },
         }
     }

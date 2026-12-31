@@ -147,7 +147,8 @@ fn waterfall_coordinates_match_the_observed_mw_frame() {
     f.extend([200u8; 1024]);
     let (start, bin, db) = parse_wf(&f, 30e6, 14, 1024).unwrap();
     assert!(((start + 189.0 * bin) - 909_000.0).abs() < bin, "{}", start + 189.0 * bin);
-    assert_eq!((db.len(), db[0]), (1024, -55.0));
+    // byte 200 -> -55 dBFS, plus the waterfall calibration gap.
+    assert_eq!((db.len(), db[0]), (1024, -55.0 + WF_CAL_DB));
     // Narrower than the deepest zoom stays at the deepest zoom.
     assert_eq!(waterfall_view(7e6, 100.0, 30e6, 14, 1024).0, 14);
 }

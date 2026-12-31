@@ -66,6 +66,52 @@ pub const CIV_BASE: u32 = 0xe800_8800;
 pub const CIV_ADDRESS: u8 = 0x98;
 pub const CIV_BYTES: usize = crate::serial::BYTES;
 
+/// The version diodes: which of Icom's versions (Japan, USA, EUR,
+/// general export, ...) a radio is, set at the factory by diodes on the
+/// main unit, not by the firmware or the EEPROM. The COMM FPGA IC5001
+/// scans them as a matrix: Main drives one column at a time, one-hot, in
+/// the low byte of `CS2+0x2002`, and reads three rows back in bits 0-2 of
+/// `CS2+0x2000` (icom-docs ic7610/hardware.md, "Region versions"). Here a
+/// radio's diodes are three row bytes, bit `c` of row `r` set where
+/// column `c` meets row `r`.
+///
+/// Main keeps a copy in its EEPROM, a row per byte from
+/// `VERSION_STRAPS_IN_EEPROM` and a zero fourth byte, rewritten when it
+/// differs from the diodes, and a new radio's defaults follow the
+/// version, the menu language among them. Until 30 Dec 2026 this board
+/// had no diodes (every row read 0), which every release takes for a
+/// Japanese radio: a new IC-7610 showed SET in Japanese. Run from blank
+/// with each version's row-0 pattern, 1.45 gave Japanese menus for two
+/// and English for the other three (notes/ic7610.md, "Version diodes").
+pub const VERSION_STRAP_ROWS: u32 = CS2_BASE + 0x2000;
+pub const VERSION_STRAP_COLUMN: u32 = CS2_BASE + 0x2002;
+pub const VERSION_STRAPS_IN_EEPROM: usize = 0x3dc4;
+/// A European IC-7610's diodes (EUR, #13 in the service manual): the copy
+/// in a real radio's settings file (SET > SD Card > Save Setting carries
+/// the EEPROM's copy), from an owner's radio. Of the three English
+/// versions, its is the only one whose transmit edges include 135.7 kHz,
+/// which the service manual gives EUR alone. Chosen as every new radio's because it is the
+/// one whole set of diodes seen on a real radio, and English: Icom's
+/// IC-7610 update is one file for every version, so nothing a user
+/// imports says which version they have. A radio's later choice of
+/// language is its own: SET > Display > Display Language.
+pub const EUR_VERSION_STRAPS: [u8; 3] = [0xca, 0xf4, 0xc0];
+
+/// The diodes for the radio whose Main EEPROM is `eeprom`. A new radio
+/// (an EEPROM the firmware has not written: erased, every byte the same)
+/// is `EUR_VERSION_STRAPS`. A radio in use keeps the diodes its firmware
+/// recorded, whatever they are, so a version never changes under its
+/// settings: Main would take the change for a different radio and redo
+/// its defaults. That is what keeps every IC-7610 started before these
+/// diodes existed Japanese, as its owner has been using it.
+pub fn version_straps_for(eeprom: &[u8]) -> [u8; 3] {
+    let erased = eeprom.iter().all(|&b| Some(&b) == eeprom.first());
+    match eeprom.get(VERSION_STRAPS_IN_EEPROM..VERSION_STRAPS_IN_EEPROM + 4) {
+        Some(&[a, b, c, 0]) if !erased => [a, b, c],
+        _ => EUR_VERSION_STRAPS,
+    }
+}
+
 /// What `Board::new` returns: a box on the PC host, where a Board must
 /// not travel by value (see `Board::new`), and the Board itself on the
 /// Pi, which has no allocator.
@@ -162,7 +208,7 @@ pub struct LinkStats {
 }
 
 #[cfg_attr(feature = "snapshot", derive(hv_core::snapshot::State))]
-#[cfg_attr(feature = "snapshot", snapshot(version = 6))]
+#[cfg_attr(feature = "snapshot", snapshot(version = 8))]
 pub struct Board {
     pub soc: Soc,
     pub parts: Parts,
@@ -185,6 +231,13 @@ pub struct Board {
     command_tick: Option<u64>,
     /// RZD_IRQI as last driven (display only; see `display_command`).
     rzd_irqi: bool,
+    /// Main's version diodes (`VERSION_STRAP_ROWS`).
+    version_straps: [u8; 3],
+    /// The CPU clock the host runs Main at (`set_main_work_clock`), 0
+    /// (physical) until it says; and whether the firmware's Ethernet
+    /// receiver was on when the service tick was last timed to it.
+    main_instruction_ns: u32,
+    main_tick_stretched: bool,
 }
 
 impl Board {
@@ -267,6 +320,9 @@ impl Board {
             shared_cs2: false,
             command_tick: None,
             rzd_irqi: false,
+            version_straps: version_straps_for(image),
+            main_instruction_ns: 0,
+            main_tick_stretched: false,
         })
     }
 
@@ -291,8 +347,88 @@ impl Board {
         self.rf.scope.native = true;
     }
 
+    /// Fit other version diodes (`VERSION_STRAP_ROWS`); `Board::new`
+    /// chooses them with `version_straps_for`.
+    pub fn set_version_straps(&mut self, rows: [u8; 3]) {
+        self.version_straps = rows;
+    }
+
+    pub fn version_straps(&self) -> [u8; 3] {
+        self.version_straps
+    }
+
+    /// The row bits Main reads with `column` driven: a diode joins a
+    /// driven column to its row.
+    fn strap_rows(&self, column: u8) -> u32 {
+        (0..3).filter(|&r| self.version_straps[r] & column != 0).map(|r| 1 << r).sum()
+    }
+
     pub fn is_display(&self) -> bool {
         self.display
+    }
+
+    /// Tell Main's board the CPU clock it is run at (guest ns per
+    /// instruction), at guest time `now_ns`; safe at any time, running or
+    /// not. Main's 250 us service tick is MTU2 channel 3's TGRA, as on the
+    /// IC-9700, and it starves the CPU the same way at slow clocks: its
+    /// task (priority above the network's) wakes the Network Control
+    /// manager every tenth tick, the manager wakes each RS-BA1 server, and
+    /// at the PC emulator's 32 ns clock that work alone outruns 250 us.
+    /// Nothing then reaches idle priority, which is where Main's Ethernet
+    /// link poller runs (a 20 ms BMSR read): auto-negotiation is started
+    /// and never looked at again, the link never comes up and UDP 50001
+    /// never answers. With Network Control off the same poller had idle
+    /// time to spare and found the link within 600 ms.
+    ///
+    /// Measured on 1.45 with Network Control on, the tick unscaled: the
+    /// link poller runs at 8, 12 and 16 ns and never at 24 or 32. So, as
+    /// on the 9700, the tick is given the CPU work of the 8 ns clock
+    /// between ticks (`max(ns, 8) : 8`, about 31,000 instructions), and
+    /// everything faster keeps the physical 250 us. Only this channel:
+    /// OSTM (the OS clock), the other timers, SSIF and the peers keep
+    /// guest time, so protocol timeouts and audio are unchanged (the
+    /// speaker still gets 48,000 samples a guest second at 32 ns). SUB's
+    /// board is left as it is: it was not starved, so it keeps real time.
+    ///
+    /// The stretch waits for the network stack (`follow_network`): boot
+    /// counts its own delays in these ticks, so stretching them from
+    /// reset made a fresh radio at 32 ns reach its operate screen 6-10
+    /// guest seconds later (1.45: by 14 s unstretched, between 20 and
+    /// 30 s stretched).
+    pub fn set_main_work_clock(&mut self, now_ns: u64, instruction_ns: u32) {
+        if self.display {
+            return;
+        }
+        self.main_instruction_ns = instruction_ns;
+        self.retime_main_tick(now_ns);
+    }
+
+    /// Stretch Main's service tick (`set_main_work_clock`) while the
+    /// firmware has its Ethernet receiver on (ECMR.RE), and keep it
+    /// physical otherwise. Every release does that once its network task
+    /// starts, Network Control on or off (1.03, 1.30 and 1.45: 11.4-11.6
+    /// guest s into a fresh boot at 32 ns, 8.7 s on one whose settings
+    /// were kept), and the link poller that starved exists only from then
+    /// on, so nothing that needs the stretch comes before it. Boot's own
+    /// tick-counted delays are over by then: unstretched or stretched from
+    /// here, 1.45 shows its operate screen by 14 s. It is a hardware
+    /// fact, not anything in the firmware's code, so no release's
+    /// addresses are involved; ARSTR or EDMR's reset clears RE and the
+    /// tick goes back with it, so a restarted stack is stretched again
+    /// only once it is up. Not used: following the app's LAN tick in its
+    /// Interfaces panel, which would still have slowed every boot of a
+    /// radio with the LAN on, and a "boot done" signal, which the
+    /// hardware does not give.
+    fn follow_network(&mut self, now_ns: u64) {
+        if self.soc.dev.ether.receiver_on() != self.main_tick_stretched {
+            self.retime_main_tick(now_ns);
+        }
+    }
+
+    fn retime_main_tick(&mut self, now_ns: u64) {
+        self.main_tick_stretched = self.soc.dev.ether.receiver_on();
+        let guest_ns = if self.main_tick_stretched { self.main_instruction_ns.max(8) } else { 8 };
+        self.soc.dev.mtu2.retime_work_clock(now_ns, 3, guest_ns, 8);
     }
 
     /// Diagnostic A/B mode used by icom-emu's display machine. The real
@@ -357,6 +493,21 @@ impl Board {
         size: u8,
         mem: &mut dyn GuestMem,
     ) -> Option<(u32, &'static str)> {
+        if !self.display && addr == VERSION_STRAP_ROWS {
+            // The rest of the word is whatever the mailbox holds there, as
+            // it was before the diodes were modelled; only the rows are
+            // the FPGA's. The column is the low byte Main last wrote.
+            let mut word = [0; 4];
+            let mut column = [0];
+            if self.shared_cs2 {
+                mem.read(addr, &mut word[..size.min(4) as usize]).ok()?;
+                mem.read(VERSION_STRAP_COLUMN, &mut column).ok()?;
+            } else {
+                column[0] = self.mailbox[(VERSION_STRAP_COLUMN - CS2_BASE) as usize];
+            }
+            let rows = self.strap_rows(column[0]);
+            return Some(((u32::from_le_bytes(word) & !7) | rows, "version-straps"));
+        }
         if self.shared_cs2 && addr.wrapping_sub(CS2_BASE) < CS2_SIZE as u32 {
             let mut bytes = [0; 4];
             mem.read(addr, &mut bytes[..size.min(4) as usize]).ok()?;
@@ -458,6 +609,9 @@ impl Board {
             return Some("companion-sci");
         }
         let r = self.soc.write(ctx, addr, size, value, mem, &mut self.parts);
+        if addr.wrapping_sub(rza1::map::ETHER_BASE) < rza1::ether::SIZE {
+            self.follow_network(ctx.now_ns);
+        }
         if addr.wrapping_sub(rza1::map::ADC_BASE + 0x60) < 2 { self.adc_irq(ctx); }
         if addr.wrapping_sub(rza1::map::GPIO_BASE) < rza1::map::GPIO_SIZE {
             let (port, bit) = RF_RECEIVER;

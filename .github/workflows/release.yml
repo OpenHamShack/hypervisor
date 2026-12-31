@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build and release (e.g. v0.3.1)'
+        description: 'Existing tag to build and release (e.g. v0.3.2)'
         required: true
 
 # The organization restricts the built-in GITHUB_TOKEN to read-only, so the
@@ -104,9 +104,19 @@ jobs:
   # names a home folder, carries any but the unbranded bodies (tools/emu_bodies_check.py) or
   # needs glibc above 2.31. podman is preinstalled on GitHub's Ubuntu runners and runs
   # rootless, so the build's files stay the runner user's (docker would leave them root's).
+  # aarch64 builds natively on GitHub's ubuntu-24.04-arm runners (free for public repos)
+  # rather than cross-compiling: the same Debian 11 image, no cross toolchain to keep pinned.
   appimage:
-    name: Linux AppImage (x86_64)
-    runs-on: ubuntu-24.04
+    name: Linux AppImage (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runs-on: ubuntu-24.04
+          - arch: aarch64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -116,14 +126,14 @@ jobs:
         # symbol) to dist/.
         env:
           APPIMAGE_WORK: ${{ runner.temp }}/emu-appimage
-        run: tools/appimage/build.sh dist
+        run: tools/appimage/build.sh dist ${{ matrix.arch }}
       - name: Show the linking survey
         run: cat dist/survey.txt
       # Only the AppImage goes to the release; the survey stays in this job's log above, so
       # the release job's dist/* does not pick up a stray survey.txt.
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-appimage
+          name: dist-appimage-${{ matrix.arch }}
           path: dist/*.AppImage
           if-no-files-found: error
 

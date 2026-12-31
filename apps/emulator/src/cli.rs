@@ -27,6 +27,11 @@ pub struct Options {
     /// app holds POWER for it (worker::SwitchOn) unless the script presses
     /// POWER itself, which turns that off for the run (App::start).
     pub presses: Vec<Press>,
+    /// Touches on the LCD, by screen pixel, each at a guest time and held
+    /// for a guest time: what a key script cannot reach on a radio whose
+    /// menus are touch-only (the IC-7610's SET > Others > Reset, which is
+    /// how its factory defaults were compared with a blank EEPROM's).
+    pub taps: Vec<Tap>,
     /// Write the whole window as a PNG (the radio's body and all, as
     /// drawn), then close: the picture a person would see, which the LCD
     /// snapshot alone cannot show.
@@ -46,7 +51,8 @@ pub struct Options {
 }
 
 pub const USAGE: &str = "usage: ohs-emulator [--start] [--lcd-snapshot FILE.png | --window-snapshot FILE.png] \
-     [--after GUEST_SECONDS] [--press KEY@GUEST_SECONDS[+HOLD_SECONDS]]... [--view radio|screen] \
+     [--after GUEST_SECONDS] [--press KEY@GUEST_SECONDS[+HOLD_SECONDS]]... [--tap X,Y@GUEST_SECONDS[+HOLD_SECONDS]]... \
+     [--view radio|screen] \
      [--model FILE.ihvm] [--software-panel] [--direct3d]";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +70,27 @@ impl Press {
         let (key, when) = v.split_once('@')?;
         let (at, hold) = when.split_once('+').unwrap_or((when, "1"));
         (!key.is_empty()).then_some(Press { key: key.into(), at_s: seconds(at)?, hold_s: seconds(hold)? })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tap {
+    /// LCD pixel, as the screenshots number them.
+    pub at: (i32, i32),
+    pub at_s: f64,
+    /// 150 ms by default: the window's own click (panel::input_for's
+    /// `tap`), long enough for every radio's touch scan to see it.
+    pub hold_s: f64,
+}
+
+impl Tap {
+    fn parse(v: &str) -> Option<Tap> {
+        let seconds = |t: &str| t.parse().ok().filter(|t: &f64| t.is_finite() && *t >= 0.0);
+        let (xy, when) = v.split_once('@')?;
+        let (x, y) = xy.split_once(',')?;
+        let (at, hold) = when.split_once('+').unwrap_or((when, "0.15"));
+        let pixel = |p: &str| p.trim().parse::<i32>().ok().filter(|p| *p >= 0);
+        Some(Tap { at: (pixel(x)?, pixel(y)?), at_s: seconds(at)?, hold_s: seconds(hold)? })
     }
 }
 
@@ -122,6 +149,11 @@ impl Options {
                     let v = args.next().ok_or("--press needs KEY@GUEST_SECONDS")?;
                     let press = v.to_str().and_then(Press::parse);
                     o.presses.push(press.ok_or_else(|| format!("--press: not KEY@GUEST_SECONDS[+HOLD]: {v:?}"))?);
+                }
+                Some("--tap") => {
+                    let v = args.next().ok_or("--tap needs X,Y@GUEST_SECONDS")?;
+                    let tap = v.to_str().and_then(Tap::parse);
+                    o.taps.push(tap.ok_or_else(|| format!("--tap: not X,Y@GUEST_SECONDS[+HOLD]: {v:?}"))?);
                 }
                 // macOS passes -psn_... to an app opened from Finder on
                 // older systems; it is not ours to reject.
@@ -193,6 +225,16 @@ mod tests {
                     assert!(refused, "{} {name} must be refused", model.label());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn taps_name_a_pixel_and_a_guest_time() {
+        let o = parse(&["--tap", "760,20@70", "--tap", "12,400@71.5+1"]).unwrap();
+        let tap = |at, at_s, hold_s| Tap { at, at_s, hold_s };
+        assert_eq!(o.taps, [tap((760, 20), 70.0, 0.15), tap((12, 400), 71.5, 1.0)]);
+        for bad in ["760@70", "760,20", "-1,20@70", "a,b@1", "1,2@1+x"] {
+            assert!(parse(&["--tap", bad]).is_err(), "{bad}");
         }
     }
 

@@ -177,6 +177,29 @@ impl Mtu2 {
         self.dirty = true;
     }
 
+    /// `set_work_clock` for a channel that may already be counting: what a
+    /// host needs when its CPU clock changes mid-run (the PC emulator's
+    /// speed menu), where the firmware started the timer long ago and
+    /// `set_work_clock`'s stopped-timer rule cannot hold. TCNT and the
+    /// flags are brought up to `now_ns` at the old ratio and count on from
+    /// there at the new one, so the counter never jumps and the next
+    /// compare falls where the new clock puts the remaining counts. The
+    /// part of a count in progress at the switch is dropped, which no
+    /// compare can see. Nothing changes if the ratio is the one in force.
+    pub fn retime_work_clock(&mut self, now_ns: u64, channel: usize, guest_ns: u32, work_ns: u32) {
+        assert!(guest_ns != 0 && work_ns != 0);
+        let ratio = if guest_ns == work_ns { (1, 1) } else { (guest_ns, work_ns) };
+        if self.work_clock[channel] == ratio {
+            return;
+        }
+        self.sync(channel, now_ns);
+        self.work_clock[channel] = ratio;
+        self.ch[channel].origin_ns = now_ns;
+        self.ch[channel].consumed = 0;
+        self.dirty = true;
+        self.last_ns = now_ns;
+    }
+
     /// The configured guest/reference work-time ratio, including standby.
     pub fn work_clock(&self, channel: usize) -> (u32, u32) {
         self.work_clock[channel]
@@ -678,6 +701,42 @@ mod tests {
         assert_eq!(r.r(250_000, TSR_3, 1) & 1, 0);
         assert_eq!(r.r(250_000, TCNT_3, 2), 750);
         assert_eq!(r.m.work_clock(3), (32, 3));
+    }
+
+    /// The PC emulator's speed menu, mid-run: channel 3 already counting at
+    /// the physical clock goes to 4:1 part-way to its compare and back.
+    /// TCNT carries on from where it was, and each compare is due where
+    /// the clock in force at the time puts the remaining counts.
+    #[test]
+    fn work_clock_retimes_a_running_channel_without_a_jump() {
+        let mut r = Rig::new();
+        r.w(0, TGRA_3, 2, 8000);
+        r.w(0, TIER_3, 1, 1);
+        r.w(0, 0x280, 1, 0x40);
+        assert_eq!(r.m.next_event_ns(), Some(250_000));
+        // 3,200 counts in at 32 MHz; the other 4,800 now take four times
+        // as long: 150 us of counting becomes 600 us.
+        r.m.retime_work_clock(100_000, 3, 32, 8);
+        r.run(100_000);
+        assert_eq!(r.r(100_000, TCNT_3, 2), 3200);
+        assert_eq!(r.m.next_event_ns(), Some(700_000));
+        assert_eq!(r.r(699_999, TCNT_3, 2), 7999);
+        assert!(!r.irqs.high(TGI3A));
+        r.run(700_000);
+        assert!(r.irqs.high(TGI3A));
+        assert_eq!(r.r(700_000, TCNT_3, 2), 8000);
+        assert_eq!(r.r(700_000, TSR_3, 1) & 1, 1);
+        r.w(700_000, TSR_3, 1, 0xfe);
+        r.w(700_000, TGRA_3, 2, 16000);
+        // The ratio already in force: nothing moves.
+        r.m.retime_work_clock(800_000, 3, 32, 8);
+        assert_eq!(r.m.next_event_ns(), Some(700_000 + 8000 * 125));
+        // Back to the physical clock 1,000 counts later (125 us at 4:1).
+        r.m.retime_work_clock(825_000, 3, 8, 8);
+        r.run(825_000);
+        assert_eq!(r.r(825_000, TCNT_3, 2), 9000);
+        assert_eq!(r.m.work_clock(3), (1, 1));
+        assert_eq!(r.m.next_event_ns(), Some(825_000 + 7000 * 125 / 4));
     }
 
     /// A channel cleared every 100 counts (CCLR on TGRA) and left unread

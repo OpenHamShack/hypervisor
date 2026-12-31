@@ -2,13 +2,17 @@
 # Build the PC emulator (apps/emulator) for Linux as one AppImage that runs on
 # ordinary distributions, not only new ones:
 #
-#   tools/appimage/build.sh [OUTDIR]        (default target/appimage)
+#   tools/appimage/build.sh [OUTDIR] [ARCH]        (default target/appimage, x86_64)
 #
-# Writes OUTDIR/ohs-emulator-<version>-x86_64.AppImage. Needs podman or
-# docker (CONTAINER=docker to choose), curl, python3, binutils and git; no
-# Rust on the host. Scratch - caches, the downloaded tools, the AppDir - goes
-# in APPIMAGE_WORK (default target/appimage-work, which git ignores); a few
-# GB once the cargo caches fill, so point it at a roomy disk if target/ is not.
+# ARCH is x86_64 or aarch64. Writes OUTDIR/ohs-emulator-<version>-<ARCH>.AppImage.
+# Needs podman or docker (CONTAINER=docker to choose), curl, python3, binutils,
+# squashfs-tools (unsquashfs) and git; no Rust on the host (the container has
+# its own, and for aarch64 cross-compiles to it rather than running
+# qemu-user - nothing in the build needs to execute aarch64 code, only link
+# against its libraries, which the cross toolchain's headers and .so stubs
+# do without emulation). Scratch - caches, the downloaded tools, the AppDir
+# - goes in APPIMAGE_WORK (default target/appimage-work, which git ignores); a
+# few GB once the cargo caches fill, so point it at a roomy disk if target/ is not.
 #
 # Why a container. A binary needs the newest glibc symbol version it was
 # linked against, so the old tarball built on Ubuntu 24.04 needed glibc 2.39
@@ -33,9 +37,16 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=$(mkdir -p "${1:-$root/target/appimage}" && cd "${1:-$root/target/appimage}" && pwd)
+arch=${2:-x86_64}
 work=${APPIMAGE_WORK:-$root/target/appimage-work}
 engine=${CONTAINER:-$(command -v podman >/dev/null && echo podman || echo docker)}
 mkdir -p "$work/tools" "$work/cache/cargo" "$work/cache/rustup" "$work/cache/target" "$work/bin"
+
+case $arch in
+x86_64) rust_target=x86_64-unknown-linux-gnu ;;
+aarch64) rust_target=aarch64-unknown-linux-gnu ;;
+*) echo "build.sh: ARCH must be x86_64 or aarch64, not $arch" >&2; exit 2 ;;
+esac
 
 IMAGE=docker.io/library/debian:bullseye@sha256:c0a2ad73611131275b0e9a2e7544cfe3725f4268d4085d8c6f61fdd55aef7917
 GLIBC_FLOOR=2.31
@@ -48,10 +59,22 @@ GLIBC_FLOOR=2.31
 # libfuse2 on the user's machine. appimagetool would otherwise download the
 # runtime itself, unpinned, on every build; --runtime-file stops that. The
 # sha256s are the digests GitHub publishes for these release assets.
+#
+# Packing always uses the x86_64 appimagetool, even for an aarch64 image:
+# its job is squashfs plus prepending a runtime stub, neither of which
+# cares what architecture the payload inside is, so the host's own
+# appimagetool packs either. The aarch64 appimagetool is pinned too (the
+# brief asked for it, and it is what a build running on an aarch64 host,
+# such as the Pi this script's own output is checked on, would use
+# instead); this script does not run it.
 TOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
 TOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+TOOL_URL_AARCH64=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage
+TOOL_SHA256_AARCH64=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+RUNTIME_URL_AARCH64=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64
+RUNTIME_SHA256_AARCH64=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
 
 fetch() {  # url sha256 file
     if ! echo "$2  $3" | sha256sum -c --quiet >/dev/null 2>&1; then
@@ -62,8 +85,10 @@ fetch() {  # url sha256 file
     fi
 }
 fetch "$TOOL_URL" "$TOOL_SHA256" "$work/tools/appimagetool"
+fetch "$TOOL_URL_AARCH64" "$TOOL_SHA256_AARCH64" "$work/tools/appimagetool-aarch64"
 fetch "$RUNTIME_URL" "$RUNTIME_SHA256" "$work/tools/runtime-x86_64"
-chmod +x "$work/tools/appimagetool"
+fetch "$RUNTIME_URL_AARCH64" "$RUNTIME_SHA256_AARCH64" "$work/tools/runtime-aarch64"
+chmod +x "$work/tools/appimagetool" "$work/tools/appimagetool-aarch64"
 
 # The committed tree only, as tools/public_assemble.sh does it: an edit not
 # yet committed is not in the release, and nothing untracked (private/,
@@ -77,8 +102,9 @@ fi
 git -C "$root" archive --format=tar -o "$work/src.tar" HEAD
 rm -f "$work/bin/ohs-emulator" "$work/bin/survey.txt"
 
-echo "build.sh: building $commit in $IMAGE" >&2
+echo "build.sh: building $commit for $arch in $IMAGE" >&2
 "$engine" run --rm --memory=16g --memory-swap=16g \
+    -e RUST_TARGET="$rust_target" \
     -v "$work/src.tar:/in/src.tar:ro" \
     -v "$root/tools/appimage/inside.sh:/in/inside.sh:ro" \
     -v "$work/cache/cargo:/cargo" -v "$work/cache/rustup:/rustup" -v "$work/cache/target:/target" \
@@ -126,15 +152,35 @@ cp "$root/tools/appimage/ohs-emulator.desktop" "$appdir/"
 cp "$root/tools/appimage/ohs-emulator.png" "$appdir/"
 chmod +x "$appdir/AppRun" "$appdir/usr/bin/ohs-emulator"
 
-name=ohs-emulator-$version-x86_64.AppImage
+name=ohs-emulator-$version-$arch.AppImage
 rm -f "$out/$name"
 # --appimage-extract-and-run: appimagetool is itself an AppImage, and a
-# container or CI runner may have no FUSE.
-ARCH=x86_64 "$work/tools/appimagetool" --appimage-extract-and-run --no-appstream \
-    --runtime-file "$work/tools/runtime-x86_64" "$appdir" "$out/$name" >&2
+# container or CI runner may have no FUSE. The x86_64 appimagetool packs
+# either image (see the fetch block above); only the runtime inside it,
+# chosen by --runtime-file, has to match ARCH.
+ARCH=$arch "$work/tools/appimagetool" --appimage-extract-and-run --no-appstream \
+    --runtime-file "$work/tools/runtime-$arch" "$appdir" "$out/$name" >&2
 rm -rf "$appdir"
-# The binary inside is the one the gates passed, byte for byte.
-(cd "$work" && rm -rf squashfs-root && "$out/$name" --appimage-extract usr/bin/ohs-emulator >/dev/null)
+# The binary inside is the one the gates passed, byte for byte. Extracted
+# with unsquashfs rather than by running the AppImage: its own runtime is
+# an $arch ELF, which this host cannot execute for a cross-built aarch64
+# image (that is the one thing this script never does - see the top of
+# the file). unsquashfs just needs where the squashfs starts: read from
+# the runtime's own ELF header (64-bit either way) rather than searched
+# for by its "hsqs" magic, which a 10 MB payload binary can and does
+# contain by coincidence somewhere ahead of the real one.
+sqoff=$(python3 -c "
+import struct, sys
+with open(sys.argv[1], 'rb') as f:
+    h = f.read(64)
+    shoff, shentsize, shnum = struct.unpack_from('<Q', h, 0x28)[0], *struct.unpack_from('<HH', h, 0x3A)
+    print(shoff + shentsize * shnum)
+" "$out/$name")
+magic=$(dd if="$out/$name" bs=1 skip="$sqoff" count=4 status=none)
+if [ "$magic" != "hsqs" ]; then
+    echo "build.sh: no squashfs at the computed offset $sqoff in $name" >&2; rm -f "$out/$name"; exit 1
+fi
+(cd "$work" && rm -rf squashfs-root && unsquashfs -o "$sqoff" -d squashfs-root "$out/$name" usr/bin/ohs-emulator >/dev/null)
 cmp "$work/squashfs-root/usr/bin/ohs-emulator" "$bin" ||
     { echo "build.sh: the packed binary is not the checked one" >&2; rm -f "$out/$name"; exit 1; }
 rm -rf "$work/squashfs-root"

@@ -44,6 +44,8 @@ pub enum Input {
     Press { id: usize, ms: u32 },
     /// A touch at an LCD pixel, lifted `ms` guest milliseconds later.
     Tap { at: (i32, i32), ms: u32 },
+    /// A tap at a guest time (--tap scripts), like `KeyAt`.
+    TapAt { at: (i32, i32), at_ns: u64, ms: u32 },
     SetSpeed(Speed),
     Stop,
 }
@@ -157,6 +159,8 @@ impl SwitchOn {
 pub struct Scheduled {
     keys: Timeline,
     lift: Option<u64>,
+    /// Scripted taps not yet due: where, when, and for how long.
+    taps: Vec<((i32, i32), u64, u32)>,
 }
 
 impl Scheduled {
@@ -180,6 +184,7 @@ impl Scheduled {
                 panel.touch(ns, Some(at));
                 self.lift = Some(ns + ms as u64 * 1_000_000);
             }
+            Input::TapAt { at, at_ns, ms } => self.taps.push((at, at_ns, ms)),
             Input::Pot(id, value) => panel.pot(ns, id, value),
             other => return Some(other),
         }
@@ -194,6 +199,14 @@ impl Scheduled {
         if self.lift.is_some_and(|at| at <= ns) {
             self.lift = None;
             panel.touch(ns, None);
+        }
+        // Earliest first; one finger, so a tap that comes due takes over
+        // from any still down, as the window's own taps do.
+        self.taps.sort_by_key(|t| t.1);
+        while self.taps.first().is_some_and(|t| t.1 <= ns) {
+            let (at, _, ms) = self.taps.remove(0);
+            panel.touch(ns, Some(at));
+            self.lift = Some(ns + ms as u64 * 1_000_000);
         }
     }
 }
@@ -414,7 +427,7 @@ fn run_loop<O>(
     let mut cpu = unsafe { new_engine(radio)? };
 
     let mut runner = Runner::new(speed.instruction_ns(model));
-    radio.set_instruction_ns(runner.clock.instruction_ns);
+    radio.set_instruction_ns(runner.clock.ns, runner.clock.instruction_ns);
     shared.running.store(true, Ordering::Relaxed);
     let mut epoch = (Instant::now(), 0u64);
     let mut speaker = Speaker::new(open_output);
@@ -442,7 +455,7 @@ fn run_loop<O>(
                     shared.audio.lock().unwrap().set_speed(s);
                     epoch = (Instant::now(), runner.clock.ns);
                     runner.clock.instruction_ns = speed.instruction_ns(model);
-                    radio.set_instruction_ns(runner.clock.instruction_ns);
+                    radio.set_instruction_ns(runner.clock.ns, runner.clock.instruction_ns);
                 }
                 Ok(Some(_)) => {}
                 Err(TryRecvError::Empty) => break,
@@ -706,6 +719,25 @@ mod tests {
         on.check(2_000_000_000, &not_asked, &mut s, &mut p);
         s.due(u64::MAX, &mut p);
         assert!(p.0.is_empty(), "{:?}", p.0);
+    }
+
+    #[test]
+    fn scripted_taps_come_due_on_the_guest_clock_and_lift_after_their_hold() {
+        let (mut s, mut p) = (Scheduled::default(), Log::default());
+        s.apply(0, Input::TapAt { at: (5, 6), at_ns: 3_000_000_000, ms: 150 }, &mut p);
+        s.apply(0, Input::TapAt { at: (1, 2), at_ns: 2_000_000_000, ms: 150 }, &mut p);
+        s.due(1_999_999_999, &mut p);
+        assert!(p.0.is_empty(), "nothing before its time");
+        s.due(2_000_000_000, &mut p);
+        s.due(2_149_999_999, &mut p);
+        assert_eq!(p.0, ["2000000000 touch Some((1, 2))"], "the earlier one first, still down");
+        s.due(2_150_000_000, &mut p);
+        s.due(3_200_000_000, &mut p);
+        s.due(u64::MAX, &mut p);
+        assert_eq!(
+            p.0[1..],
+            ["2150000000 touch None", "3200000000 touch Some((5, 6))", &format!("{} touch None", u64::MAX)]
+        );
     }
 
     #[test]

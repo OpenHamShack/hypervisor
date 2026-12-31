@@ -5,6 +5,9 @@
 use hv_core::pcm::PcmSink;
 use rza1::ssif::SsifPeer;
 const N: usize = 8192;
+/// How far behind the newest sample an SSIF link reads once it has had
+/// to step (see `rx_word`): about 43 ms at 48 kHz, half the ring.
+const LAG: u64 = N as u64 / 2;
 
 /// Last complete 256-sample RMS window in signed PCM16/Q15 units.
 /// Counts are cumulative; bounded windows cannot overflow on a long Pi run.
@@ -296,8 +299,17 @@ impl SsifPeer for Audio {
         if slot == 0 {
             let mut frame = self.wire[ch] / 2; // 96 kHz -> 48 kHz
             let newest = self.head[0].max(self.head[1]);
-            if newest.saturating_sub(frame) > N as u64 {
-                frame = newest - N as u64;
+            // The wire is clocked from power-on and the receiver feeds
+            // only once one is connected, so a link starts far ahead of
+            // the first sample. Ahead, it once stayed ahead for good: every
+            // word an underrun, so everything the firmware takes from
+            // SSIF (the LAN's receive audio, the recorder) was silence
+            // while the speaker, mixed here directly, played. A link that
+            // catches up with the newest sample, or falls a whole ring
+            // behind, steps to LAG behind it instead; LAG covers the
+            // bursts the receiver delivers in, so it then stays there.
+            if (newest > 0 && frame >= newest) || newest.saturating_sub(frame) > N as u64 {
+                frame = newest.saturating_sub(LAG);
                 self.wire[ch] = frame * 2;
             }
             for rx in 0..2 {

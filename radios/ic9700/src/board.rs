@@ -114,6 +114,48 @@ pub const SUBCPU_REGION: &str = "2.10-E00";
 /// field (0x20093d10), separately from the update identity above.
 pub const SUBCPU_VERSION: &str = "1.00-E00";
 
+/// The identification matrix (`SubCpu::set_id_matrix`) of a European
+/// IC-9700 (EUR, #13): the diodes the service manual's parts list fits
+/// to that version (SM 5-1 and 10-2, decoded in notes/ic9700-lowbits.md),
+/// read the way the SUB reports them. It selects MAIN's EUR band plan
+/// and, from blank, English menus. The default for an E release: an E
+/// update is one file for every export version (USA, EUR, ...), so it
+/// cannot say which, and EUR is the IC-7610's default too, read there
+/// from a real radio (ic7610::board::EUR_VERSION_STRAPS). A J release's
+/// radio is
+/// Japanese, whose diodes the manual does not give, so it keeps none,
+/// which J and E releases alike take for Japan.
+pub const EUR_ID_MATRIX: [u8; 3] = [0xe9, 0x5f, 0x01];
+/// MAIN's copy of the matrix, logical EEPROM address: three bytes and a
+/// cleared fourth, rewritten when the SUB's answer differs (icom-docs
+/// ic9700/eeprom.md, "destination record").
+pub const ID_MATRIX_IN_EEPROM: u32 = 0x3fc81;
+/// The settings signature, logical, written by the firmware once it has
+/// set the EEPROM up (crate::eeprom's module comment).
+const SETTINGS_SIGNATURE: u32 = 0x3fcc0;
+
+/// The ID matrix for a radio with EEPROM `e`, running a release whose
+/// SUB region is `sub_region`. A new radio (the firmware has not yet
+/// written its settings signature) is the release's own: Japanese for a
+/// J release ("2.10-J00"), EUR otherwise. A radio in use keeps the matrix
+/// its MAIN recorded, so its version never changes under its settings:
+/// MAIN resets the settings when the band plan changes. That keeps every
+/// IC-9700 started before 30 Dec 2026 as it was, Japanese menus and all.
+pub fn id_matrix_for(e: &mut eeprom::Eeproms, sub_region: &str) -> [u8; 3] {
+    let mut at = |l: u32| {
+        let (dev, word) = eeprom::locate(l);
+        eeprom::half_at(e, dev).contents()[usize::from(word)]
+    };
+    let first = at(SETTINGS_SIGNATURE);
+    let used = (1..16).any(|i| at(SETTINGS_SIGNATURE + i) != first);
+    let record = [0, 1, 2, 3].map(|i| at(ID_MATRIX_IN_EEPROM + i));
+    match record {
+        [a, b, c, 0] if used => [a, b, c],
+        _ if sub_region.ends_with("-J00") => [0; 3],
+        _ => EUR_ID_MATRIX,
+    }
+}
+
 /// Optional AUXF slot 1: original host metadata, not an Icom flash device.
 /// `IHV97VER`, eight internal DSP version bytes, four FPGA version bytes,
 /// optionally eight expected SUB region bytes (from the verified Main).
@@ -537,10 +579,14 @@ impl Board {
     /// between service ticks. The native clock sweep passes through 12 ns
     /// and overflows at 16 ns; 8 ns leaves headroom for other IRQ producers.
     /// Polling timers, protocol deadlines and the OS clock retain guest ns.
-    /// Call before boot. At 8 ns and faster device timing is unchanged.
-    pub fn set_main_work_clock(&mut self, instruction_ns: u32) {
+    /// At 8 ns and faster device timing is unchanged. `now_ns` is the guest
+    /// time: call it before boot and again whenever the clock changes. It
+    /// used to be before boot only, and the PC emulator's speed menu, which
+    /// calls it with the tick long since running, aborted the app on
+    /// mtu2's stopped-timer assert; retiming carries the count across.
+    pub fn set_main_work_clock(&mut self, now_ns: u64, instruction_ns: u32) {
         assert!(instruction_ns != 0);
-        self.soc.dev.mtu2.set_work_clock(3, instruction_ns.max(8), 8);
+        self.soc.dev.mtu2.retime_work_clock(now_ns, 3, instruction_ns.max(8), 8);
     }
 
     /// `eeprom_image`: the four EEPROM halves, 0x50 first (private, packed
@@ -566,6 +612,8 @@ impl Board {
         self.parts.dsp.set_version(dsp);
         self.parts.fpga.set_version(fpga);
         self.parts.sub = SubCpu::new(sub_region, SUBCPU_VERSION);
+        let matrix = id_matrix_for(&mut self.parts.eeprom, sub_region);
+        self.parts.sub.set_id_matrix(matrix);
     }
 
     pub fn new(eeprom_image: &[u8], unix_time: i64, aux: &[&'static [u8]]) -> Board {
@@ -617,6 +665,8 @@ impl Board {
             #[cfg(feature = "cold-power")]
             cold: crate::cold::ColdPower::default(),
         };
+        let matrix = id_matrix_for(&mut b.parts.eeprom, sub_region);
+        b.parts.sub.set_id_matrix(matrix);
         // The radio as it is at the wall switch: SUB about to leave NRST
         // into its startup gate, the SD slot unpowered until SDPWS.
         #[cfg(feature = "cold-power")]
@@ -1656,12 +1706,76 @@ mod tests {
     use hv_core::mmio::testkit::Ram;
     use std::vec::Vec;
 
+    /// The PC emulator's speed menu after boot: the tick is already
+    /// counting at the physical clock when the user picks Fastest (32 ns).
+    #[test]
+    fn main_work_clock_changes_while_the_tick_runs() {
+        use hv_core::mmio::{Device, Io, testkit::Irqs};
+        let mut b = Board::new(&[], 0, &[]);
+        b.set_main_work_clock(0, 2);
+        let m = &mut b.soc.dev.mtu2;
+        let mut irq = Irqs::default();
+        let mut ram = Ram::new(0, 0);
+        let at = |now_ns| Ctx { now_ns };
+        m.write(&at(0), 0x218, 2, 8000); // TGRA3, free-running P0
+        m.write(&at(0), 0x208, 1, 1); // enable TGIA3
+        m.write(&at(0), 0x280, 1, 0x40); // start channel 3
+        m.update(&at(0), &mut Io { irq: &mut irq, mem: &mut ram });
+        assert_eq!(m.next_event_ns(), Some(250_000));
+        // 2,000 counts in; the other 6,000 take four times their 187.5 us.
+        b.set_main_work_clock(62_500, 32);
+        let m = &mut b.soc.dev.mtu2;
+        m.update(&at(62_500), &mut Io { irq: &mut irq, mem: &mut ram });
+        assert_eq!(m.next_event_ns(), Some(62_500 + 750_000));
+        assert_eq!(m.read(&at(62_500), 0x210, 2), 2000);
+    }
+
+    /// A new radio is the version its release is for: EUR for an E
+    /// release, Japan (no diodes) for a J one, whether its erased parts
+    /// read 0x00 or 0xFF. A radio whose firmware has written its settings
+    /// keeps the matrix MAIN recorded, Japan included, whatever release
+    /// it then runs; a record without its cleared fourth byte is not one.
+    #[test]
+    fn a_new_radio_is_its_releases_version_and_a_used_one_keeps_its_own() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let set = |image: &mut [u8], l: u32, b: u8| {
+                let (dev, word) = eeprom::locate(l);
+                image[usize::from(dev - 0x50) * eeprom::HALF + usize::from(word)] = b;
+            };
+            let matrix = |image: &[u8], sub_region: &str| {
+                let mut b = Board::new(image, 0, &[]);
+                b.set_release_units(DVDSP_VERSION, FPGA_VERSION, sub_region);
+                b.parts.sub.id_matrix()
+            };
+            for blank in [0x00u8, 0xff] {
+                let image = std::vec![blank; 4 * eeprom::HALF];
+                assert_eq!(Board::new(&image, 0, &[]).parts.sub.id_matrix(), EUR_ID_MATRIX);
+                assert_eq!(matrix(&image, "2.10-E00"), EUR_ID_MATRIX);
+                assert_eq!(matrix(&image, "2.10-J00"), [0; 3]);
+            }
+            let mut used = std::vec![0xffu8; 4 * eeprom::HALF];
+            for (i, &c) in b"SX3913 V5.41-E00".iter().enumerate() {
+                set(&mut used, SETTINGS_SIGNATURE + i as u32, c);
+            }
+            for (i, b) in [0u8, 0, 0, 0].into_iter().enumerate() {
+                set(&mut used, ID_MATRIX_IN_EEPROM + i as u32, b);
+            }
+            assert_eq!(matrix(&used, "2.10-E00"), [0; 3]);
+            for (i, b) in [0xe5u8, 0x5f, 0x01].into_iter().enumerate() {
+                set(&mut used, ID_MATRIX_IN_EEPROM + i as u32, b);
+            }
+            assert_eq!(matrix(&used, "2.10-J00"), [0xe5, 0x5f, 0x01]);
+            set(&mut used, ID_MATRIX_IN_EEPROM + 3, 0xff);
+            assert_eq!(matrix(&used, "2.10-E00"), EUR_ID_MATRIX);
+        }).unwrap().join().unwrap();
+    }
+
     #[test]
     fn main_work_clock_preserves_fast_timing_and_survives_watchdog_reset() {
         use hv_core::mmio::{Device, Io, testkit::Irqs};
         for ns in [1u32, 3, 8, 12, 16, 24, 32] {
             let mut b = Board::new(&[], 0, &[]);
-            b.set_main_work_clock(ns);
+            b.set_main_work_clock(0, ns);
             for _ in 0..2 {
                 let m = &mut b.soc.dev.mtu2;
                 let mut irq = Irqs::default();

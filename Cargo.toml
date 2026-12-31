@@ -4,7 +4,7 @@ members = ["crates/nios2", "crates/armhost", "crates/armv7a", "crates/armv6m", "
 
 [workspace.package]
 edition = "2024"
-version = "0.3.1"
+version = "0.3.2"
 license = "MIT"
 
 [profile.release]

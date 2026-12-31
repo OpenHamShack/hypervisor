@@ -60,6 +60,19 @@ standby request), not from a dark screen, and stands aside if you or a
 power-on, or its POWER key: the radio then waits, dark, and the window says
 to hold POWER, which is one of the on-screen buttons.
 
+**Language and version.** A radio's menus start in the language of the
+version it is (Japan, USA, Europe, ...), which a real radio learns from
+diodes fitted at the factory, not from its update. A new radio here
+matches the update it runs: an IC-705 or IC-9700 "J" update makes a
+Japanese radio, an "E" (export) update an English one (a European radio,
+on the 9700); the IC-7300's and IC-7610's updates are one file for
+everyone, and a new one is English (a European radio, on the 7610). So
+new radios start in English, except from a J update. A radio started before
+30 December 2026 on a 7610, or on a 9700 E update, came up as a Japanese
+radio and stays one, settings and all: switch its menus with the language item under SET > Display (on the
+7610, Display Language), or delete its EEPROM file to start it again as
+new.
+
 An EEPROM of your own (for example one a previous build kept) can be used by
 copying it over `eeprom/<radio>.img` while the app is stopped. A file of the
 wrong size is refused, never cut or padded.
@@ -202,23 +215,34 @@ window focus loss release held shortcuts. Mouse and keyboard holds combine.
 Other panel controls are available as on-screen buttons. Shortcuts are also
 listed in the window's Keyboard map.
 
-On the IC-9700, **hold** M.SCOPE (S, or the button) for about two seconds to
-open the full SPECTRUM SCOPE. A short push changes nothing in the emulator
-yet; on the radio it is the mini scope. Checked 29 Dec 2026 on E1.50 by
-holding the key for set guest times: 0.2 s, 0.3 s and 1.0 s showed no
-change, and 2 s and 3 s opened the scope. The key reaches the firmware as
-the same panel bit the radio's own front panel sets, so the press timing
-and mapping are not the problem. What the firmware waits for before it
-draws the mini scope is still open. CI-V `27 10 01` turns the scope on at
-once.
+On the IC-9700, **hold** M.SCOPE (S, or the button) to open the full
+SPECTRUM SCOPE, or send CI-V `27 10 01`. A short push shows the mini scope,
+but only with Dualwatch off: Icom's manual says the mini scope "cannot be
+used when the Dualwatch function is ON", and a new radio starts in Dualwatch
+(both bands shown), so there a short push does nothing, as on the radio.
+Hold the lower AF knob (SUB band, "OFF") to end Dualwatch, then push
+M.SCOPE. How long a hold has to be depends on the clock, since the firmware
+times it by its own work: under 0.8 s on Faithful, about 2 s on the default
+Fastest (where a 1.0 s hold is still a push). Checked 30 Dec 2026 on E1.50,
+each run from the same saved EEPROM (the app keeps the EEPROM between runs,
+so a toggled Dualwatch carries over to the next run: an earlier check that
+missed this saw the mini scope come and go). With an I/Q recording the mini
+scope draws its signals; with no receiver it is empty, like the full scope.
 
-On the IC-7610 a new radio's scope is switched off: the scope area is
-there but empty. Push M.SCOPE (S, or the button) once, or send CI-V
-`27 10 01`, and it draws; the radio keeps it on in its EEPROM, so it is
-on at the next start too. Checked 29 Dec 2026 on 1.45 (`27 10` read 00,
-a 0.3 s push turned it on, and it read 01 after a restart). The firmware
-only asks the RF FPGA for sweeps while its scope is on, as the radio does,
-on every release (1.03, 1.30 and 1.45 checked).
+On the IC-7610 a new radio's scope is switched off, and that is the
+firmware's factory default, not the emulator's doing: its own All Reset
+(SET > Others > Reset), which "returns all settings to their factory
+defaults", leaves the same scope setting in the EEPROM as a blank radio's
+first start, whether the scope was on before or not (1.45, 30 Dec 2026).
+Push M.SCOPE (S, or the button) once, or send CI-V `27 10 01`, and it draws;
+the radio keeps it on in its EEPROM, so it is on at the next start too.
+Checked 29 Dec 2026 on 1.45 (`27 10` read 00, a 0.3 s push turned it on,
+and it read 01 after a restart). The firmware only asks the RF FPGA for
+sweeps while its scope is on, as the radio does, on every release (1.03,
+1.30 and 1.45 checked).
+
+The first time a new IC-9700 or IC-7610 comes up, the window says this
+above the radio until M.SCOPE is pressed from the window.
 
 Radio, window size, clock speed, mute, volume and firmware path are saved on control
 changes and exit. Settings live under `APPDATA/ohs-emulator` on Windows,
@@ -246,7 +270,7 @@ byte a program reads was sent by the radio's firmware. They are under
 | --- | --- | --- | --- |
 | IC-705 | 127.0.0.1:7300, the USB CI-V port | the firmware's own server | the USB CI-V port |
 | IC-9700 | 127.0.0.1:7300, the USB CI-V port | the firmware's own server, UDP 50001-50003 | the USB CI-V port |
-| IC-7610 | 127.0.0.1:7300, the [REMOTE] jack | not offered yet (below) | the USB CI-V port |
+| IC-7610 | 127.0.0.1:7300, the [REMOTE] jack | the firmware's own server, UDP 50001-50003 | the USB CI-V port |
 | IC-7300 | - | - | the USB CI-V port (the real radio has no network) |
 
 Everything listens on 127.0.0.1, this computer only. "Listen on the network"
@@ -279,29 +303,47 @@ The radio's own settings apply as on the real one: its CI-V address, baud
 rate (which a virtual port ignores), "CI-V USB Port" Link/Unlink, "USB Echo
 Back" and Transceive.
 
-**LAN**: the IC-705's and IC-9700's firmware run Icom's network server
+**LAN**: the IC-705's, IC-9700's and IC-7610's firmware run Icom's network server
 themselves; the app opens the ports the firmware binds (50001 control, 50002
 CI-V, 50003 audio unless changed in its menu) on this computer and passes
 datagrams through. As on the real radio, nothing answers until you turn on
-**Network Control** (SET > Network on the 9700; it takes effect after
-switching off and on) and add a **Network User** with a password in the
+**Network Control** (SET > Network on the 9700, the Network menu on the
+7610; it takes effect after switching off and on) and add a **Network User** with a password in the
 radio's menu. The IC-705 also needs WLAN on, as Station, in its menu. Then
 connect wfview, SDR-Control or RS-BA1 to this computer's address with that
 user. If another program already has UDP 50001 (wfview's own server, a
 second emulator), the window says so.
 
-The IC-7610's LAN is not offered yet, though the relay for it is built: with Network Control on at power-on, Main's firmware sets up its
-Ethernet PHY and never polls it again, so it never takes an address. With
-Network Control off it does take one, and ignores RS-BA1 as it should.
+On the IC-7610 at the Fastest speed the app gives Main's 250 us service
+tick the CPU work of a faster clock between ticks, as it does the 9700's.
+Without that, Network Control's work at the slow clock left no time for the
+firmware's idle-priority Ethernet link check, so the link never came up and
+nothing answered. Other timers, the OS clock and audio keep their own time.
+It starts only when the firmware switches its Ethernet receiver on, about
+two seconds before the operate screen: boot counts its own delays in that
+tick, and stretching them from power-on made the radio 6-10 s slower to
+come up.
 
 Checked end to end on Linux with hamlib 4.6 (a maintainer's script driving
 the app with rigctl): on every radio, rigctl reads frequency and mode, sets a
 frequency and reads it back over each CI-V interface the radio has, and the
-LCD moves; the IC-9700's server answers an RS-BA1 "are you there" once
-Network Control is on. The ignored `interfaces::firmware::*` tests do the
-CI-V read in `cargo test`. SDR-Control (iOS) and a full RS-BA1 login were not
-run here; the Windows COM path was run under Wine against a pty, not yet
-with com0com on Windows.
+LCD moves; the IC-9700's and IC-7610's servers answer an RS-BA1 "are you
+there" once Network Control is on. The ignored `interfaces::firmware::*` tests do the
+CI-V read in `cargo test`. The Windows COM path was run under Wine against
+a pty, not yet with com0com on Windows.
+
+A whole IC-7610 LAN session has been checked: with Network User1 added and
+Network Control turned on through the radio's own menus, a client logs in, takes a receive-only grant, reads and sets frequency
+and mode over CI-V on 50002 (the LCD follows), and takes receive audio on
+50003 from an I/Q recording connected as the receiver; then wfview 2.03
+connects the same way. Releases 1.03, 1.30 and 1.45 pass, with
+`OHS_EMU_THREADS=1` and with the default. LAN audio comes at the guest's
+pace, so at Fastest a client receives more than 48,000 samples a second
+(about 62,000-80,000 with threads, 31,000 on one) and buffers or drops the
+excess, as it would from a real radio whose clock ran fast. On 1.03 wfview
+logs many FA replies: that release does not have command 29 (per-receiver
+reads), which wfview uses and later releases answer. SDR-Control on the
+7610, and the whole session on the IC-9700, have not been run here.
 
 ## Hearing signals
 
@@ -425,6 +467,10 @@ The window needs no arguments. A few exist for machines nobody is sitting at:
   for that run, so the two never add up to the radio switched off again.
   Keys that transmit are refused by name, so a script can never key the
   radio.
+- `--tap X,Y@SECONDS[+HOLD]` (repeatable) touches the LCD at that pixel (as
+  the snapshots number them) at that guest time, for HOLD seconds (0.15 by
+  default, the window's own click). It is how a script reaches a menu that
+  only touch opens, such as the IC-7610's SET > Others > Reset.
 
 The maintainer's release sweep uses these to boot every official release
 and fill in the tested list.

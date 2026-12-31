@@ -49,13 +49,16 @@ fn sub_reply(metadata: &'static [u8]) -> Vec<u8> {
 }
 
 #[test]
-fn regional_metadata_changes_only_the_sub_identity_letter() {
+fn regional_metadata_changes_the_identity_letter_and_the_version_diodes() {
     let e = sub_reply(b"IHV97VER3.62-0003.272.10-E00");
     let j = sub_reply(b"IHV97VER3.62-0003.272.10-J00");
     assert!(e.windows(6).any(|s| s == b"210E00"));
     assert!(j.windows(6).any(|s| s == b"210J00"));
     assert_eq!(e.len(), j.len());
-    assert_eq!(e.iter().zip(&j).filter(|(a,b)| a != b).count(), 1);
+    // The identity letter, and the version diodes the reply carries: a new
+    // radio on an E release is European, on a J release Japanese (none set).
+    let diodes = ic9700::board::EUR_ID_MATRIX.iter().filter(|&&b| b != 0).count();
+    assert_eq!(e.iter().zip(&j).filter(|(a,b)| a != b).count(), 1 + diodes);
     assert_eq!(e, sub_reply(b"IHV97VER3.62-0003.27"), "legacy metadata keeps the global identity");
     assert_eq!(versions(&[&[], b"IHV97VER3.62-0003.272.10-J00"]), versions(&[]));
 }

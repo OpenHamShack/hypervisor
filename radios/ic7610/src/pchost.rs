@@ -49,6 +49,23 @@ pub const FLASH: (u32, usize) = (0x1800_0000, 16 << 20);
 pub const EXT: (u32, usize) = (0x0c00_0000, 16 << 20);
 /// The CS2 mailbox page both CPUs share - one allocation, two `Host`s.
 pub const CS2: (u32, usize) = (0x0800_0000, 64 << 10);
+/// The spans of CS2, as (offset, bytes), that an engine may map straight
+/// onto the shared allocation for one side, so mailbox traffic skips
+/// `read`/`write`. SUB maps all of it. Main leaves out the page holding
+/// the version diodes' row register (`board::VERSION_STRAP_ROWS`), which
+/// is the FPGA's and not mailbox memory: mapped, it read back the
+/// mailbox's zero whatever the diodes, which makes a Japanese radio. Main
+/// reads it only while it scans the diodes at power-up, so the page costs
+/// nothing once the radio runs.
+pub fn cs2_direct(display: bool) -> &'static [(usize, usize)] {
+    const PAGE: usize = 0x1000;
+    const STRAPS: usize = (crate::board::VERSION_STRAP_ROWS - CS2.0) as usize & !(PAGE - 1);
+    if display {
+        &[(0, CS2.1)]
+    } else {
+        &[(0, STRAPS), (STRAPS + PAGE, CS2.1 - STRAPS - PAGE)]
+    }
+}
 /// SUB's high vector/boot-ROM shadow window.
 pub const HIGH: (u32, usize) = (0xffff_0000, 64 << 10);
 /// Reset: SVC mode, IRQ/FIQ masked, ARM state - the same for both CPUs.
@@ -203,6 +220,14 @@ pub fn new_host(
 /// Main only; false, and nothing changed, for anything but "d.dd".
 pub fn set_rf_version(h: &mut Host, version: &str) -> bool {
     h.board.parts.rf_version.set_identity(version)
+}
+
+/// The CPU clock both engines are run at, at guest time `ns`, for Main's
+/// service-tick budget (`Board::set_main_work_clock`, which says why the
+/// LAN needs it). Call it before the first instruction and again whenever
+/// the clock changes; Main only, SUB's board ignores it.
+pub fn set_instruction_ns(h: &mut Host, ns: u64, instruction_ns: u64) {
+    h.board.set_main_work_clock(ns, instruction_ns.clamp(1, u64::from(u32::MAX)) as u32);
 }
 
 /// Main's EEPROM as the guest has left it (`EEPROM_BYTES`), for a host

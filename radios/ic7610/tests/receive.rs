@@ -196,6 +196,48 @@ fn each_ssif_link_holds_two_slots_and_advances_independently() {
     assert_eq!(a.tx_words, 1);
 }
 
+/// The SSIF wire is clocked from power-on, long before a receiver is
+/// connected, so the first sample arrives with every link far ahead of it.
+/// Ahead used to mean ahead for good: each word an underrun, and the LAN's
+/// receive audio (SSIF0), the recorder and the other firmware taps silent
+/// while the speaker, mixed directly, played. A link now steps back behind
+/// the newest sample and reads the stream from there, in order.
+#[test]
+fn a_link_clocked_before_the_receiver_hears_it_once_it_feeds() {
+    let mut a = Audio::new();
+    // A minute of wire before any receiver: nothing to read yet.
+    for _ in 0..96_000 * 60 {
+        for ch in [0, 1, 3, 4, 5] {
+            assert_eq!(a.rx_word(ch, 0), 0);
+            a.rx_word(ch, 1);
+        }
+    }
+    let ramp: Vec<i16> = (1..=6000).collect();
+    a.feed(0, 48000, &ramp);
+    for ch in [0, 1, 3, 4, 5] {
+        let first = (a.rx_word(ch, 0) >> 16) as i16;
+        a.rx_word(ch, 1);
+        assert!(first > 0, "SSIF{ch} still silent");
+        // Then each sample twice (96 kHz wire, 48 kHz audio), in order.
+        let mut last = first;
+        for _ in 0..1000 {
+            let v = (a.rx_word(ch, 0) >> 16) as i16;
+            a.rx_word(ch, 1);
+            assert!(v == last || v == last + 1, "SSIF{ch}: {last} then {v}");
+            last = v;
+        }
+        assert!(last > first + 400, "SSIF{ch} did not advance: {first}..{last}");
+    }
+    // Run past the end of what was fed and the link steps back, rather
+    // than staying silent until the receiver has caught it up again.
+    for _ in 0..20_000 {
+        a.rx_word(0, 0);
+        a.rx_word(0, 1);
+    }
+    a.feed(0, 48000, &ramp[..960]);
+    assert_ne!(a.rx_word(0, 0), 0);
+}
+
 #[test]
 fn production_dmac_fills_both_ssif_halves_with_the_same_pcm() {
     let mut b = Board::new(&[], 0, &[]);

@@ -134,7 +134,8 @@ enum Phase {
 // Version 6: the sent-shadow array went (no such comparison in the binary).
 // Version 7: rxfrontend's retained LO (lo_hz). rxfrontend had also claimed
 // 6 for its layout; both were integrated together.
-#[cfg_attr(feature = "snapshot", snapshot(version = 7))]
+// Version 8: the identification matrix's diodes (id_matrix).
+#[cfg_attr(feature = "snapshot", snapshot(version = 8))]
 pub struct SubCpu {
     #[cfg_attr(feature = "snapshot", snapshot(binding))]
     pub tx: tx_guard::GuestTxObserver,
@@ -154,6 +155,8 @@ pub struct SubCpu {
     overrun: bool,
     bad_request: bool,
     reply: [u8; BLOCK],
+    /// The ID matrix's diodes, IMR0..2 with bit n IMSn (`set_id_matrix`).
+    id_matrix: [u8; 3],
     pending: u64,
     inputs: u8,
     pub replies: u32,
@@ -203,7 +206,7 @@ impl SubCpu {
             applied: [0; 19], lo_hz: [None; 2], apply_pending: false, phase: Phase::Idle,
             request_high: true, send_high: true, reset_high: true, due: assumptions.loop_ns,
             rx: [0; FRAME_MAX], rx_n: 0, overrun: false, bad_request: false,
-            reply, pending: 0, inputs: keys_reported(0),
+            reply, id_matrix: [0; 3], pending: 0, inputs: keys_reported(0),
             replies: 0, frames: 0, dropped: 0, faults: 0, out_of_band: 0,
             log: [(0, 0, 0); 24], n_log: 0,
             #[cfg(feature = "test-sub-stall")]
@@ -234,6 +237,23 @@ impl SubCpu {
         silent
     }
 
+    /// Fit the identification matrix's diodes (IC311's PB8..15 driven,
+    /// PC13..15 read back: notes/ic9700-lowbits.md), which say which
+    /// version the radio is. The STM32 scans them at startup and offers
+    /// them as reply bytes 00..02, one per return line; MAIN takes the
+    /// radio's band plan, and a new radio's defaults (its menu language
+    /// among them), from them. With none fitted (zero, this model's
+    /// value until 30 Dec 2026) an E release took itself for a Japanese
+    /// radio. `board::id_matrix_for` chooses them.
+    pub fn set_id_matrix(&mut self, rows: [u8; 3]) {
+        self.id_matrix = rows;
+        self.reply[..3].copy_from_slice(&rows);
+    }
+
+    pub fn id_matrix(&self) -> [u8; 3] {
+        self.id_matrix
+    }
+
     /// P5_10 (ball B7), net SCRES: IC311's NRST, active low, pulled up by
     /// R173 10 kOhm (SM10-1/2). Undriven (input) or driven high is
     /// released; driven low is asserted. P5_6 is FRES, the front unit's
@@ -252,7 +272,8 @@ impl SubCpu {
         self.overrun = false;
         self.bad_request = false;
         self.pending = 0;
-        self.reply[..3].fill(0);
+        // The STM32 scans its ID matrix again as it starts (S 08004dfc).
+        self.reply[..3].copy_from_slice(&self.id_matrix);
         self.reply[15..].fill(0);
         self.reply[KEY_INPUTS] = self.inputs;
         self.due = now_ns + self.assumptions.loop_ns;
@@ -713,6 +734,26 @@ mod tests {
         assert_eq!(l.sub.tx.count(tx_guard::GuestTxKind::SubCpu), 0);
         assert!(l.sub.set_pa_temperatures([155, 706, 0x3fff])); l.pass();
         assert!(l.sub.reply_line(), "unchanged values send no delta");
+    }
+
+    /// The identity reply opens with the ID matrix's three bytes, and
+    /// the SUB scans the same diodes again after a reset; an escaped byte
+    /// (FB..FF) goes as FF and its low nibble, as on the wire. With none
+    /// fitted the bytes are zero.
+    #[test]
+    fn the_identity_reply_carries_the_id_matrix_across_a_reset() {
+        let mut l = Link::new();
+        l.frame(&[0xfc, 6, 0x10, 0xfe]); l.pass();
+        assert_eq!(&l.collect()[2..5], &[0, 0, 0]);
+        l.sub.set_id_matrix([0xe9, 0x5f, 0x01]);
+        l.frame(&[0xfc, 6, 0x10, 0xfe]); l.pass();
+        assert_eq!(&l.collect()[2..5], &[0xe9, 0x5f, 0x01]);
+        let mut l = Link::new();
+        l.sub.set_id_matrix([0xfd, 0x17, 0x03]);
+        l.sub.reset_line(l.now, false);
+        l.sub.reset_line(l.now, true);
+        l.frame(&[0xfc, 6, 0x10, 0xfe]); l.pass();
+        assert_eq!(&l.collect()[2..6], &[0xff, 0x0d, 0x17, 0x03]);
     }
 
     #[test]

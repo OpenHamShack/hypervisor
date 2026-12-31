@@ -270,6 +270,7 @@ fn main() -> Result<(), String> {
     };
     if work_clock {
         unsafe { &mut *model }.board.set_main_work_clock(
+            0,
             instruction_ns
                 .try_into()
                 .map_err(|_| "instruction clock exceeds u32")?,

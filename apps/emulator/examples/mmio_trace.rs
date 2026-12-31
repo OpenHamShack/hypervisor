@@ -216,7 +216,7 @@ fn run(a: Args) {
     cpu.set_cpsr(cpsr);
     cpu.set_pc(pc);
     let mut runner = Runner::new(a.speed.instruction_ns(a.model));
-    radio.set_instruction_ns(runner.clock.instruction_ns);
+    radio.set_instruction_ns(0, runner.clock.instruction_ns);
 
     let (mut slices, mut lcd) = (Fnv::new(), Fnv::new());
     let (mut accesses, mut short) = (Fnv::new(), (0u64, 0u64));

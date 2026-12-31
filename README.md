@@ -7,6 +7,29 @@ physical radio in front of you.
 
 Supported models: **IC-7300**, **IC-705**, **IC-9700**, **IC-7610**.
 
+## New in v0.3.2
+
+- **The IC-7610's LAN.** Its own RS-BA1 network server is reachable: a
+  client logs in, drives the radio over CI-V and receives its audio. Checked
+  with wfview 2.03 on releases 1.03, 1.30 and 1.45. LAN audio was silent
+  before (the radio's internal audio links ran ahead of the receiver from
+  power-on, which also silenced its recorder); both now carry sound.
+- **English from the first start.** A new IC-7610, and a new IC-9700 on an
+  E update, came up with Japanese menus (and the 9700 with Japan's band
+  plan) because the emulator gave the radio no region diodes. A new 7610 is
+  now a European radio; a new 9700 follows its update. Radios already in use
+  keep their settings.
+- **Scope hints.** A new IC-9700 or IC-7610 says, the first time it starts,
+  how to show its scope. A new 7610's scope is off as Icom's factory reset
+  leaves it, and the 9700's mini scope is unavailable in Dualwatch, as on the
+  radio (hold SUB AF to leave Dualwatch).
+- **KiwiSDR waterfall** levels now agree with the S-meter (they read about
+  11 dB high).
+- **Changing the IC-9700's speed while it runs** no longer closes the app.
+- **A Linux AppImage for aarch64** (64-bit Arm, such as a Raspberry Pi 4 or 5
+  running a 64-bit desktop) beside the x86_64 one.
+- `--tap X,Y@SECONDS` touches the screen from the command line.
+
 ## New in v0.3.1
 
 - **The IC-7610 at real time.** Its Front CPU and its display now run on
@@ -46,18 +69,19 @@ you can use:
   a model of the RX210 (`crates/rx`), so no front-panel description is needed.
 - **A Linux AppImage** that runs on Debian 11, Ubuntu 22.04 and newer.
 
-## Known limits in v0.3.1
+## Known limits in v0.3.2
 
-- The IC-7610's LAN is not offered yet: with Network Control on, its firmware
-  never brings the Ethernet link up in the emulator.
 - The IC-7610 boots slower than real time (its first ten or so seconds) and,
   on a PC with one core, runs below real time throughout, where its live
   speaker audio breaks up (the window says so).
-- The IC-9700's mini scope is not drawn yet: a short push of M.SCOPE does
-  nothing. Hold it for about two seconds for the full SPECTRUM SCOPE, or send
-  CI-V `27 10 01`.
+- At the Fastest clock, LAN audio arrives faster than real time; clients
+  buffer or drop the excess.
+- The IC-9700's full LAN session has been checked only with SDR-Control on
+  iOS, and the IC-705's LAN not at all.
 - The rtl_tcp source is tested in code only, not yet against a real rtl_tcp
   server and dongle.
+- The aarch64 AppImage is built and its libraries checked, but has not yet
+  been run on Arm hardware by the project.
 - The Windows build is unsigned, so SmartScreen warns on first launch.
 - The macOS build is not yet notarised, so Gatekeeper needs the quarantine
   flag cleared (below).
@@ -135,9 +159,9 @@ helps stand up a QEMU that can host a guest.
 
 ## Prebuilt binaries
 
-Two apps are published for Linux (x86_64), Windows (x86_64) and macOS (Apple
-Silicon) on the [Releases](https://github.com/OpenHamShack/hypervisor/releases)
-page:
+Two apps are published for Linux (x86_64 and aarch64), Windows (x86_64) and
+macOS (Apple Silicon) on the
+[Releases](https://github.com/OpenHamShack/hypervisor/releases) page:
 
 - **`ohs-emulator`**, the PC emulator: runs a radio's firmware on your computer.
 - **`icom-hv-desktop`**, the front-end for a radio running on a Raspberry Pi.
@@ -157,13 +181,15 @@ expected; the step to run them anyway:
 
 ### The PC emulator on Linux
 
-The emulator comes as one file, `ohs-emulator-<version>-x86_64.AppImage`,
-which runs as it is, with nothing to install or unpack. Make it executable once,
-then double-click it or start it from a terminal:
+The emulator comes as one file, `ohs-emulator-<version>-x86_64.AppImage` or
+`ohs-emulator-<version>-aarch64.AppImage` for a 64-bit Arm machine (a
+Raspberry Pi running a desktop Linux rather than Raspberry Pi OS Lite, an Arm
+laptop), which runs as it is, with nothing to install or unpack. Make it
+executable once, then double-click it or start it from a terminal:
 
 ```
-chmod +x ohs-emulator-*-x86_64.AppImage
-./ohs-emulator-*-x86_64.AppImage
+chmod +x ohs-emulator-*.AppImage
+./ohs-emulator-*.AppImage
 ```
 
 It has been run (an IC-705 imported from Icom's update and brought to its main
@@ -174,6 +200,14 @@ among them, should run it for the same reason, though only those named have
 been tried. A desktop's own OpenGL, X11
 or Wayland, and ALSA (`libasound2`) are used; every desktop install has them.
 
+The aarch64 build is the same source, the same Debian 11 glibc floor, cross-
+compiled in the identical container (`tools/appimage/build.sh ... aarch64`);
+it has been confirmed to start and load every shared library it needs under
+qemu-user emulation (there is no aarch64 machine in this project's own CI
+yet - `ubuntu-24.04-arm` is pinned in `tools/release-docs/appimage-ci-job.yml`
+for whenever this moves to the public repo), and is otherwise untested on
+real Arm hardware - say if it does not run on yours.
+
 An AppImage mounts itself with FUSE. This one carries its own FUSE library, so
 unlike many AppImages it does **not** need `libfuse2` (which Ubuntu stopped
 installing by default at 22.04); it needs only the `fusermount` program, from
@@ -183,7 +217,7 @@ fuse3`). Where there is no FUSE at all (a container, some locked-down
 machines), run it without mounting, at the cost of a slower start:
 
 ```
-./ohs-emulator-*-x86_64.AppImage --appimage-extract-and-run
+./ohs-emulator-*.AppImage --appimage-extract-and-run
 ```
 
 Settings, the imported firmware and the radio's EEPROM go in
@@ -252,8 +286,11 @@ three hosts:
   receiver its screen says "No receiver". Under **Receiver** in the window
   choose one and press Connect; the radio then hears it through its own
   receive path: speaker audio in AM, FM, SSB and CW, and its own S-meter,
-  scope and waterfall. A new IC-7610 starts with its scope switched off:
-  push M.SCOPE once (it stays on from then).
+  scope and waterfall. A new IC-7610 starts with its scope switched off, as
+  Icom's factory reset leaves it: push M.SCOPE once (it stays on from then).
+  A new IC-9700 shows both bands (Dualwatch), when it has no mini scope:
+  hold M.SCOPE for the spectrum scope, or end Dualwatch (hold the lower AF
+  knob) and push M.SCOPE for the mini scope.
 
   - *Public KiwiSDR*: a shared receiver on the internet, picked from a list
     of the world's (nearest first if you give your locator). 0-30 MHz, so

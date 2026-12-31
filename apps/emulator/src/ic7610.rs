@@ -222,6 +222,8 @@ struct Side {
     /// does, rather than routing every mailbox byte through `Board::read`/
     /// `write`'s slower MMIO dispatch.
     cs2: *mut u8,
+    /// SUB/display, whose CS2 is all mailbox (`pchost::cs2_direct`).
+    display: bool,
 }
 impl Side {
     fn new(
@@ -251,7 +253,7 @@ impl Side {
             display,
             eeprom,
         );
-        Ok(Self { host, ram, flash, ext, high, cs2 })
+        Ok(Self { host, ram, flash, ext, high, cs2, display })
     }
     /// # Safety
     /// Every pointer stays valid for as long as `self` lives; the caller
@@ -262,7 +264,9 @@ impl Side {
             cpu.map_memory(pchost::FLASH.0, self.flash.as_mut_ptr(), self.flash.len());
             cpu.map_memory(pchost::EXT.0, self.ext.as_mut_ptr(), self.ext.len());
             cpu.map_memory(pchost::HIGH.0, self.high.as_mut_ptr(), self.high.len());
-            cpu.map_memory(pchost::CS2.0, self.cs2, pchost::CS2.1);
+            for &(off, bytes) in pchost::cs2_direct(self.display) {
+                cpu.map_memory(pchost::CS2.0 + off as u32, self.cs2.add(off), bytes);
+            }
         }
     }
 }
@@ -362,6 +366,14 @@ impl Loaded {
         unsafe { sub.map(&mut sub_cpu) };
 
         Ok(Self { main_cpu, sub_cpu, main, sub, _cs2: cs2, cable: Box::default() })
+    }
+    /// The CPU clock, at guest time `ns`: Main's service tick takes its
+    /// work budget from it, as the 9700's does (radio::Loaded::
+    /// set_instruction_ns), once the firmware's network stack is up.
+    /// Without it Network Control's link poller never ran at the Fastest
+    /// clock and the LAN never answered.
+    pub fn set_instruction_ns(&mut self, ns: u64, instruction_ns: u64) {
+        pchost::set_instruction_ns(&mut self.main.host, ns, instruction_ns);
     }
     /// Main's EEPROM as the guest has left it, for the app to keep.
     pub fn eeprom(&self) -> Vec<u8> {
@@ -496,6 +508,7 @@ fn run_loop<O>(
     let mut speaker = crate::worker::Speaker::new(open_output);
     let mut instruction_ns = speed.instruction_ns(crate::radio::Model::Ic7610);
     let mut cpus = Cpus { main: Runner::new(instruction_ns), sub: Runner::new(instruction_ns), sub_time: Duration::ZERO };
+    loaded.set_instruction_ns(0, instruction_ns);
     shared.running.store(true, Ordering::Relaxed);
     let mut epoch = (Instant::now(), 0u64);
     let mut window = (Instant::now(), 0u64);
@@ -553,6 +566,7 @@ fn run_loop<O>(
                         instruction_ns = speed.instruction_ns(crate::radio::Model::Ic7610);
                         cpus.main.clock.instruction_ns = instruction_ns;
                         cpus.sub.clock.instruction_ns = instruction_ns;
+                        loaded.set_instruction_ns(ns, instruction_ns);
                     }
                     Ok(Some(_)) => {}
                     Err(TryRecvError::Empty) => break,
@@ -879,6 +893,53 @@ mod tests {
         assert_eq!(advance(10, 4, [14, 12], [true, true], &[100, 80], 200), 80);
         assert_eq!(advance(10, 4, [14, 12], [true, true], &[100, 80, 30], 200), 30);
         assert_eq!(advance(10, 4, [14, 12], [true, true], &[100, 80], 20), 20);
+    }
+
+    /// Main's CPU reads the version diodes' row register through the
+    /// engine, not the shared mailbox memory under it: the page is left
+    /// out of Main's direct mapping (`pchost::cs2_direct`). A new radio's
+    /// diodes are a European radio's; the row register's other bits, and
+    /// the column register beside it in the same word, read what the
+    /// memory holds. A five-instruction program, no firmware.
+    #[test]
+    fn mains_cpu_reads_a_new_radios_version_diodes() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let mut cs2 = vec![0u8; pchost::CS2.1].into_boxed_slice();
+                cs2[0x2000..0x2002].copy_from_slice(&0x1230u16.to_le_bytes());
+                let blank = vec![0xffu8; pchost::EEPROM_BYTES];
+                let mut main = Side::new(false, &[], None, &blank, cs2.as_mut_ptr()).unwrap();
+                let column = |main: &mut Side, column: u32| {
+                    let program = [
+                        0xe59f_0010u32,      // ldr r0, [pc, #16]  (the literal below)
+                        0xe3a0_1000 | column, // mov r1, #column
+                        0xe1c0_10b2,         // strh r1, [r0, #2]  (drive the column)
+                        0xe590_2000,         // ldr r2, [r0]       (read the rows)
+                        0xe1a0_0000,         // nop
+                        0xeaff_fffe,         // b .
+                        ic7610::board::VERSION_STRAP_ROWS,
+                    ];
+                    for (i, word) in program.iter().enumerate() {
+                        main.ram[i * 4..][..4].copy_from_slice(&word.to_le_bytes());
+                    }
+                    let mut cpu = Armv7a::new();
+                    cpu.set_cpsr(pchost::RESET_CPSR);
+                    cpu.set_pc(pchost::RAM.0);
+                    unsafe { main.map(&mut cpu) };
+                    let mut clock = armhost::Clock { instruction_ns: 1, next_ns: u64::MAX, slice_end_ns: 100, ..Default::default() };
+                    cpu.run(&mut clock, main).unwrap();
+                    cpu.cpu.r[2]
+                };
+                // EUR's rows 0xca, 0xf4, 0xc0: column 2 meets row 1 only,
+                // column 3 row 0 only, column 7 rows 0, 1 and 2.
+                assert_eq!(column(&mut main, 1 << 2), 0x0004_1232);
+                assert_eq!(column(&mut main, 1 << 3), 0x0008_1231);
+                assert_eq!(column(&mut main, 1 << 7), 0x0080_1237);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// A synthetic screen, set up directly on SUB's Board the way its

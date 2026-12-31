@@ -107,6 +107,38 @@ impl Model {
             Model::Ic7610 => ic7610::pchost::FLASH.1,
         }
     }
+    /// What to tell a user the first time a new radio comes up, about
+    /// getting its scope on screen; None where nothing needs saying.
+    ///
+    /// Both radios here start with no scope, and that is the firmware's
+    /// own choice, not the emulator's: checked 30 Dec 2026, not guessed.
+    /// - The IC-7610 (1.45) keeps its scope switch off from blank, and its
+    ///   own SET > Others > Reset > All Reset - "returns all settings to
+    ///   their factory defaults", says Icom's manual - writes off too: the
+    ///   EEPROM after an All Reset holds the same scope byte as a blank
+    ///   radio's first start, whether the scope was on before it or not.
+    /// - The IC-9700 (E1.50) starts in Dualwatch (both bands shown), and
+    ///   Icom's manual says the mini scope "cannot be used when the
+    ///   Dualwatch function is ON", so a short M.SCOPE push does nothing,
+    ///   as on the radio. Ended Dualwatch (hold the lower AF knob), the
+    ///   same push draws the mini scope. A hold opens the full scope
+    ///   either way; how long a hold is depends on the clock (under 0.8 s
+    ///   on Faithful, about 2 s on Fastest), so the words say "until".
+    /// The IC-705 and IC-7300 were not checked, so they say nothing.
+    pub fn new_radio_scope_tip(self) -> Option<&'static str> {
+        match self {
+            Model::Ic7610 => Some(
+                "A new IC-7610 starts with its scope switched off, as Icom's factory reset leaves it: \
+                 push M.SCOPE (or press S) to show it. The radio remembers.",
+            ),
+            Model::Ic9700 => Some(
+                "A new IC-9700 shows both bands (Dualwatch), and then has no mini scope: hold M.SCOPE \
+                 (or S) until the spectrum scope opens. For the mini scope, end Dualwatch by holding \
+                 the lower AF knob, then push M.SCOPE.",
+            ),
+            Model::Ic705 | Model::Ic7300 => None,
+        }
+    }
     /// What the firmware field asks for: Icom's update as downloaded. The
     /// developer route (a flat flash and its companions,
     /// apps/emulator/README.md) is still accepted but not advertised here.
@@ -369,11 +401,12 @@ impl Loaded {
     /// Tell the board the guest clock it is being run at. Only the 9700
     /// needs it: at slow clocks its 250 us MTU service interrupt starves the
     /// UI (notes/pc-rtf.md, "IC-9700 fast-clock fix"), so the board scales
-    /// that service to the CPU work actually done. Call it again whenever the
-    /// clock changes, or a speed switch would leave the old budget in place.
-    pub fn set_instruction_ns(&mut self, ns: u64) {
+    /// that service to the CPU work actually done. Call it again, with the
+    /// guest time `now_ns`, whenever the clock changes, or a speed switch
+    /// would leave the old budget in place.
+    pub fn set_instruction_ns(&mut self, now_ns: u64, ns: u64) {
         if let Host::Ic9700(h) = &mut self.host {
-            h.board.set_main_work_clock(ns.clamp(1, u32::MAX as u64) as u32);
+            h.board.set_main_work_clock(now_ns, ns.clamp(1, u32::MAX as u64) as u32);
         }
     }
     pub fn panel_key(&mut self, ns: u64, id: usize, down: bool) {
@@ -575,6 +608,23 @@ impl armhost::Machine for Loaded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every key a tip tells the user to press is one the radio has, and
+    /// is on the keyboard key the tip names.
+    #[test]
+    fn a_scope_tip_names_keys_the_radio_has() {
+        use crate::keyboard::{Key, panel};
+        for m in Model::ALL {
+            let Some(tip) = m.new_radio_scope_tip() else { continue };
+            let scope = m.tables().lookup(Kind::Key, "M_SCOPE").expect("a radio with a scope tip has M.SCOPE");
+            assert!(tip.contains("M.SCOPE") && (tip.contains("(or press S)") || tip.contains("(or S)")), "{tip}");
+            assert_eq!(panel(m.tables(), Key::S), Some(scope), "{}: S is M.SCOPE", m.label());
+            if tip.contains("lower AF knob") {
+                assert!(m.tables().lookup(Kind::Key, "SUB_PUSH").is_some(), "{}", m.label());
+            }
+        }
+        assert!(Model::Ic7610.new_radio_scope_tip().is_some() && Model::Ic9700.new_radio_scope_tip().is_some());
+    }
 
     #[test]
     fn every_radio_round_trips_through_its_settings_key() {

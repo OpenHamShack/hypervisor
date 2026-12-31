@@ -380,6 +380,14 @@ impl Ether {
         self.reg(offset & !3)
     }
 
+    /// ECMR.RE: the firmware has switched the E-MAC's receiver on. Only the
+    /// guest sets or clears it (or a reset, ARSTR or EDMR's), unlike
+    /// EDRRR, which the E-DMAC itself drops when it runs out of
+    /// descriptors; so a board can take it as "the network stack is up".
+    pub fn receiver_on(&self) -> bool {
+        self.ecmr & ECMR_RE != 0
+    }
+
     pub fn new(irq: u32) -> Ether {
         let mut e = Ether {
             #[cfg(all(feature = "ether-wire", not(feature = "snapshot")))]

@@ -115,6 +115,10 @@ struct App {
     /// Whether live sound keeps up on this PC (audio_buffer::Starved).
     starved: audio_buffer::Starved,
     started: std::time::Instant,
+    /// M.SCOPE has been pressed from the window this run, so the new
+    /// radio's scope tip (`scope_tip`) has done its job. A Cell because
+    /// `send` takes &self.
+    scope_pressed: std::cell::Cell<bool>,
 }
 
 impl App {
@@ -136,6 +140,7 @@ impl App {
             receiver_panel,
             starved: audio_buffer::Starved::default(),
             started: std::time::Instant::now(),
+            scope_pressed: std::cell::Cell::new(false),
             interfaces,
             settings,
             settings_path,
@@ -237,6 +242,7 @@ impl App {
         self.panel_state = keyboard::PanelState::default();
         self.wheel = keyboard::Wheel::default();
         self.touching = false;
+        self.scope_pressed.set(false);
         self.dial_remainder = 0.0;
         self.session = Some(Session {
             model,
@@ -408,9 +414,18 @@ impl App {
                 eprintln!("{e}");
                 std::process::exit(2);
             });
+            // A script's M.SCOPE counts as the user's, so a window snapshot
+            // shows what the window looks like once the tip has been acted on.
+            if tables.keys[id] == "M_SCOPE" {
+                self.scope_pressed.set(true);
+            }
             let ns = |s: f64| (s * 1e9) as u64;
             let _ = session.input.send(Input::KeyAt { id, down: true, at_ns: ns(press.at_s) });
             let _ = session.input.send(Input::KeyAt { id, down: false, at_ns: ns(press.at_s + press.hold_s) });
+        }
+        for tap in std::mem::take(&mut self.cli.taps) {
+            let ms = (tap.hold_s * 1e3).round().clamp(1.0, 60_000.0) as u32;
+            let _ = session.input.send(Input::TapAt { at: tap.at, at_ns: (tap.at_s * 1e9) as u64, ms });
         }
     }
 
@@ -423,6 +438,7 @@ impl App {
             Some(s) if pixels.is_none() && s.shared.guest_ns.load(Ordering::Relaxed) > 3_000_000_000 => {
                 dark_screen(&s.shared, "the radio's POWER key")
             }
+            Some(s) if pixels.is_some() => self.scope_tip(&s.shared),
             _ => None,
         };
         if let Some(note) = note {
@@ -459,7 +475,24 @@ impl App {
         }
     }
 
+    /// The new radio's scope tip (Model::new_radio_scope_tip), while it is
+    /// wanted: only on the run that switched a new radio on (a radio kept
+    /// from an earlier run comes up on, and its user has been told), with
+    /// its screen lit, and until M.SCOPE is pressed from the window. Shown
+    /// while the scope is still off rather than only during the switch-on
+    /// wait, which at Fastest can be gone in a few seconds.
+    fn scope_tip(&self, shared: &Shared) -> Option<String> {
+        let new_radio = shared.switch_on.load(Ordering::Relaxed) == worker::switch_on::PRESSED;
+        (new_radio && !self.scope_pressed.get()).then(|| self.model().new_radio_scope_tip()).flatten().map(str::to_string)
+    }
+
     fn send(&self, input: Input) {
+        let scope = self.model().tables().lookup(parts::fpctl::Kind::Key, "M_SCOPE");
+        if let Input::Key(id, true) | Input::Press { id, .. } = input {
+            if Some(id) == scope {
+                self.scope_pressed.set(true);
+            }
+        }
         if let Some(session) = &self.session {
             let _ = session.input.send(input);
         }
@@ -724,6 +757,7 @@ impl eframe::App for App {
                 ui.label("Press Start.");
                 return;
             };
+            let tip = self.scope_tip(&session.shared);
             if let Some(texture) = &self.texture {
                 let avail = ui.available_size();
                 let aspect = lcd_w as f32 / lcd_h as f32;
@@ -739,6 +773,9 @@ impl eframe::App for App {
                 let hovered_at = ctx.input(|i| i.pointer.interact_pos()).and_then(|p| {
                     touch::map((p.x - rect.left(), p.y - rect.top()), (rect.width(), rect.height()), (lcd_w as u32, lcd_h as u32))
                 });
+                if let Some(tip) = tip {
+                    ui.label(tip);
+                }
                 if response.is_pointer_button_down_on() {
                     self.touching = true;
                     self.send(Input::Touch(hovered_at));

@@ -196,9 +196,10 @@ const BACKLOG_S: f64 = 0.25;
 /// The span of a KiwiSDR's waterfall asked for: wider than most radios'
 /// scope spans, which pick their window out of it by frequency.
 const WATERFALL_SPAN_HZ: f64 = 100_000.0;
-/// The scope's bottom for a KiwiSDR's waterfall, dBm: its rows read about
-/// -110 to -120 dBm of band noise per bin, which then sits just above it.
-const WATERFALL_FLOOR_DBM10: i32 = -1_300;
+/// The scope's bottom for a KiwiSDR's waterfall, dBm: its rows (corrected
+/// by `kiwi::WF_CAL_DB`) read about -120 to -130 dBm of band noise per
+/// bin, which then sits just above it.
+const WATERFALL_FLOOR_DBM10: i32 = -1_400;
 
 /// The running source, while connected.
 struct Live {

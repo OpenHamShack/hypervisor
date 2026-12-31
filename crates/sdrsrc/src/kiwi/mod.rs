@@ -34,6 +34,26 @@
 //! and is off unless the app starts it.
 //!
 //! **Coverage:** 0-30 MHz, whatever a receiver's listing claims above that.
+//!
+//! **Waterfall calibration.** The W/F bytes are raw: one receiver's own
+//! page applies an admin-set "waterfall calibration" (`wf_cal`) before
+//! drawing them, and a separate, usually different, `sm_cal` before
+//! showing its S-meter - both client-side, neither on the wire. The
+//! public receiver directory (`directory`, fetched legitimately; no
+//! client source read) publishes both per receiver: surveyed on 786
+//! active ones on 30 December 2026, `wf_cal` was -13 or -11 for 84% of
+//! them (the KiwiSDR software's own two factory defaults - -13 unmodified,
+//! -11 after a firmware upgrade that left it behind while `sm_cal` was
+//! recalibrated to -16), and only -13/-13 or -16/-11 account for 88% of
+//! receivers between them. Since we connect without a password and
+//! cannot read a given receiver's own `wf_cal`, [`parse_wf`] applies
+//! [`WF_CAL_DB`], the commoner of the two bare-byte-to-S-meter gaps those
+//! defaults leave (-11, not 0): a live comparison against a real
+//! receiver's own S-meter (sdr.rogerh.co.nz, 10.136 MHz, 30 December 2026)
+//! found the uncorrected bytes read a consistent 11-14 dB above it. Good
+//! for a picture, not a meter - like [`crate::level::RTL_FULL_SCALE_DBM_AT_0DB`],
+//! right to within the 2-5 dB an individual receiver's own calibration
+//! choice can still leave.
 
 pub mod directory;
 
@@ -399,8 +419,9 @@ fn session(cfg: &Config, ctx: &mut Ctx, range: (i64, i64), centre: &mut i64) -> 
 }
 
 /// One row of a Kiwi's waterfall: `bins` dB values from `start_hz`, each
-/// `bin_hz` wide. The values are the receiver's (byte - 255), roughly dBm
-/// before its waterfall calibration; good for a picture, not a meter.
+/// `bin_hz` wide. The values are the receiver's (byte - 255) plus
+/// [`WF_CAL_DB`] - roughly dBm, comparable with the S-meter's; good for a
+/// picture, not a meter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub start_hz: f64,
@@ -408,6 +429,14 @@ pub struct Row {
     pub db: Vec<f32>,
     pub seq: u64,
 }
+
+/// How much the bare byte value overreads the S-meter's own calibration,
+/// as the module doc derives it: the commoner of the two factory-default
+/// gaps a receiver's unmodified `wf_cal`/`sm_cal` pair leaves, and close
+/// to what a live receiver measured. Added (it is negative) here, not
+/// left for the scope code to guess at, since every consumer wants the
+/// same number.
+pub const WF_CAL_DB: f32 = -11.0;
 
 /// The waterfall's zoom (0 = the whole 0-30 MHz) and `start`, in bins of
 /// the deepest zoom, for a span centred on `centre_hz`, as watched: at
@@ -433,7 +462,7 @@ pub fn parse_wf(p: &[u8], bandwidth_hz: f64, zoom_max: u32, bins: u32) -> Option
     let zoom = u32::from_le_bytes(p[8..12].try_into().ok()?);
     let finest = bandwidth_hz / (bins as f64 * 2f64.powi(zoom_max as i32));
     let bin = bandwidth_hz / (bins as f64 * 2f64.powi(zoom as i32));
-    Some((x_bin * finest, bin, p[16..].iter().map(|&b| b as f32 - 255.0).collect()))
+    Some((x_bin * finest, bin, p[16..].iter().map(|&b| b as f32 - 255.0 + WF_CAL_DB).collect()))
 }
 
 /// A Kiwi's waterfall on its own thread: the newest row, for the app to
