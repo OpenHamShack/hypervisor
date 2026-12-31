@@ -104,8 +104,10 @@ jobs:
   # names a home folder, carries any but the unbranded bodies (tools/emu_bodies_check.py) or
   # needs glibc above 2.31. podman is preinstalled on GitHub's Ubuntu runners and runs
   # rootless, so the build's files stay the runner user's (docker would leave them root's).
-  # aarch64 builds natively on GitHub's ubuntu-24.04-arm runners (free for public repos)
-  # rather than cross-compiling: the same Debian 11 image, no cross toolchain to keep pinned.
+  # aarch64 is cross-compiled on an x86_64 runner, inside the same x86_64 Debian 11 image
+  # (build.sh's own cross path, Debian multiarch). A native ubuntu-24.04-arm runner was
+  # tried first (v0.3.2) and failed: build.sh pins the image by its amd64 manifest digest,
+  # which an arm64 host cannot execute ("Exec format error").
   appimage:
     name: Linux AppImage (${{ matrix.arch }})
     strategy:
@@ -115,7 +117,7 @@ jobs:
           - arch: x86_64
             runs-on: ubuntu-24.04
           - arch: aarch64
-            runs-on: ubuntu-24.04-arm
+            runs-on: ubuntu-24.04
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 60
     steps:
